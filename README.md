@@ -1,8 +1,8 @@
 # Heavensgate Desktop App
 
-The Windows app that adds **Send to Heavensgate** to the right-click menu (see `GLOSSARY.md`, ADR 0003 and `.scratch/desktop-app/spec.md` at the repository root).
+The Windows app that adds **Send to Heavensgate** to the right-click menu. Its vocabulary, decisions and spec are in the site's repository, [bastias1/keytoheavensgate-videos](https://github.com/bastias1/keytoheavensgate-videos): `GLOSSARY.md`, `docs/adr/0003-desktop-app-checks-and-remuxes-on-the-users-pc.md` and `.scratch/desktop-app/`.
 
-It lives here for now and will move to its own repository, so keep it standalone: its own `package.json`, lockfile and configs, and nothing imported from the site's `src/`. Copy what it needs instead. The site's TypeScript, ESLint and Vitest configs ignore this folder.
+It shares no code with the site: `src/globals.css`, `src/lib/upload-check.ts` and the thumbnail code are copies, and drift is accepted. It talks to the site only through the upload API, which refuses app versions below the site's `MIN_DESKTOP_APP_VERSION`.
 
 ## Develop
 
@@ -23,10 +23,10 @@ The app talks to `https://videos.keytoheavensgate.me`. To point a build at anoth
 
 1. Bump `version` in `src-tauri/Cargo.toml` (and `package.json`).
 2. If this release breaks the upload API, raise `MIN_DESKTOP_APP_VERSION` in the site's `src/lib/desktop.ts` to this version, and deploy the site after the installer is up.
-3. From this folder, with the site's `.env.local` holding the production `R2_*` variables:
+3. From this folder, with the site's repository checked out next to it (`..\keytoheavensgate-video-web`) and its `.env.local` holding the production `R2_*` variables and `MEDIA_URL`:
 
    ```powershell
    ./release.ps1
    ```
 
-   It builds the installer and uploads it as `desktop/Heavensgate-Setup.exe`, which the Settings page links. Pass `-Site <path>` once this app lives in its own repository.
+   It builds the installer and uploads it to R2 as `desktop/Heavensgate-Setup.exe`, which the Settings page links. Pass `-Site <path>` if the site's repository is somewhere else.
