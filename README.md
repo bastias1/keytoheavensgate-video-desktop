@@ -18,3 +18,15 @@ The app talks to `https://videos.keytoheavensgate.me`. To point a build at anoth
 - `cargo test` (in `src-tauri/`) runs the Rust tests against a mock site.
 - `src/globals.css` is a copy of the site's; refresh it by copying again. UI components come from shadcn/ui (`npx shadcn@latest add <name>`) with the site's `components.json` settings.
 - Every request sends `X-Desktop-App-Version` (the `version` in `src-tauri/Cargo.toml`). Bump it with each release, and raise the site's `MIN_DESKTOP_APP_VERSION` when a release breaks the API.
+
+## Release
+
+1. Bump `version` in `src-tauri/Cargo.toml` (and `package.json`).
+2. If this release breaks the upload API, raise `MIN_DESKTOP_APP_VERSION` in the site's `src/lib/desktop.ts` to this version, and deploy the site after the installer is up.
+3. From this folder, with the site's `.env.local` holding the production `R2_*` variables:
+
+   ```powershell
+   ./release.ps1
+   ```
+
+   It builds the installer and uploads it as `desktop/Heavensgate-Setup.exe`, which the Settings page links. Pass `-Site <path>` once this app lives in its own repository.
