@@ -10,7 +10,6 @@ pub const SITE_URL: &str = match option_env!("HEAVENSGATE_SITE_URL") {
     None => "https://videos.keytoheavensgate.me",
 };
 
-const UNREACHABLE: &str = "Couldn't reach Heavensgate. Check your connection and try again.";
 const UNEXPECTED: &str = "Heavensgate sent an unexpected reply.";
 
 #[derive(Deserialize)]
@@ -30,14 +29,18 @@ fn client() -> Client {
     Client::builder().default_headers(headers).build().expect("static client config is valid")
 }
 
-async fn send(request: reqwest::RequestBuilder) -> Result<Response, String> {
-    request.send().await.map_err(|_| UNREACHABLE.to_string())
+/// Sends the request; a connection failure names the site it tried, and the cause goes to the dev console.
+async fn send(site: &str, request: reqwest::RequestBuilder) -> Result<Response, String> {
+    request.send().await.map_err(|e| {
+        eprintln!("request to {site} failed: {e:?}");
+        format!("Couldn't reach Heavensgate at {site}. Check your connection and try again.")
+    })
 }
 
 /// Signs in like the website's form does; returns the session token and the username.
 pub async fn sign_in(site: &str, username: &str, password: &str, remember: bool) -> Result<(String, String), String> {
     let body = json!({ "username": username, "password": password, "rememberMe": remember });
-    let res = send(client().post(format!("{site}/api/auth/sign-in/username")).json(&body)).await?;
+    let res = send(site, client().post(format!("{site}/api/auth/sign-in/username")).json(&body)).await?;
     match res.status() {
         StatusCode::OK => {}
         StatusCode::TOO_MANY_REQUESTS => return Err("Too many attempts. Wait a minute and try again.".into()),
@@ -57,7 +60,7 @@ pub async fn sign_in(site: &str, username: &str, password: &str, remember: bool)
 
 /// The signed-in username for this token, or None if the session ended (expired, revoked, User removed).
 pub async fn username(site: &str, token: &str) -> Result<Option<String>, String> {
-    let res = send(client().get(format!("{site}/api/auth/get-session")).bearer_auth(token)).await?;
+    let res = send(site, client().get(format!("{site}/api/auth/get-session")).bearer_auth(token)).await?;
     if !res.status().is_success() {
         return Err(format!("Heavensgate couldn't check your session ({}).", res.status()));
     }
@@ -67,7 +70,7 @@ pub async fn username(site: &str, token: &str) -> Result<Option<String>, String>
 
 /// Ends the session on the site.
 pub async fn sign_out(site: &str, token: &str) -> Result<(), String> {
-    send(client().post(format!("{site}/api/auth/sign-out")).bearer_auth(token).json(&json!({}))).await?;
+    send(site, client().post(format!("{site}/api/auth/sign-out")).bearer_auth(token).json(&json!({}))).await?;
     Ok(())
 }
 
@@ -139,6 +142,9 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_site_says_so() {
         // Port 9 (discard) on localhost refuses connections.
-        assert_eq!(username("http://127.0.0.1:9", "tok").await, Err(UNREACHABLE.into()));
+        assert_eq!(
+            username("http://127.0.0.1:9", "tok").await,
+            Err("Couldn't reach Heavensgate at http://127.0.0.1:9. Check your connection and try again.".into())
+        );
     }
 }
