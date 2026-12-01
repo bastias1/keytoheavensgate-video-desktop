@@ -128,22 +128,39 @@ const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 async function sendOne(path: string, show: (status: Status) => void): Promise<string> {
   show({ step: "working", label: "Checking who is logged in…" });
   if (!(await invoke<string | null>("current_user"))) throw SIGN_IN_AGAIN;
+  if (!/\.mkv$/i.test(path)) return sendMp4(path, path, show);
+
+  show({ step: "working", label: "Converting to MP4…" });
+  const download = new Channel<number>();
+  download.onmessage = (done) =>
+    show(done < 1 ? { step: "working", label: "Downloading FFmpeg (only once)…", progress: done } : { step: "working", label: "Converting to MP4…" });
+  const mp4 = await invoke<string>("remux", { path, progress: download });
+  try {
+    // The checks run on the remux, so HEVC inside an .mkv is still refused.
+    return await sendMp4(mp4, path, show);
+  } finally {
+    await invoke("discard_remux", { path: mp4 });
+  }
+}
+
+/** Checks and uploads `mp4`, titled after `original` (the file the User picked). */
+async function sendMp4(mp4: string, original: string, show: (status: Status) => void): Promise<string> {
   show({ step: "working", label: "Checking the Video…" });
-  const size = await invoke<number>("file_size", { path });
-  const url = convertFileSrc(path);
+  const size = await invoke<number>("file_size", { path: mp4 });
+  const url = convertFileSrc(mp4);
   const check = await checkFile(assetRanges(url, size));
   if (!check.ok) throw new Error(check.reason);
   const thumbnail = await makeThumbnail(url);
 
   // Cut to 100 UTF-16 units like the site counts, without leaving half an emoji.
-  const title = fileName(path).replace(/\.[^.]+$/, "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, "");
+  const title = fileName(original).replace(/\.[^.]+$/, "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, "");
   const upload = { title, size, width: check.width, height: check.height, duration: check.duration };
   const progress = new Channel<number>();
   progress.onmessage = (bytes) =>
     show(bytes < size ? { step: "working", label: "Uploading…", progress: bytes / size } : { step: "working", label: "Finishing…", progress: 1 });
   show({ step: "working", label: "Uploading…", progress: 0 });
   return invoke<string>("send_video", {
-    path,
+    path: mp4,
     upload,
     // Plain numbers: a Uint8Array would reach Rust as an object, not a Vec<u8>.
     thumbnail: Array.from(new Uint8Array(await thumbnail.arrayBuffer())),

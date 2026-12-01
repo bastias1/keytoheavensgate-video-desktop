@@ -1,6 +1,7 @@
 mod api;
+mod ffmpeg;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use keyring::Entry;
@@ -89,6 +90,52 @@ fn files_to_send(queue: State<'_, Queue>) -> Vec<String> {
     queue.0.lock().unwrap().clone()
 }
 
+/// The temporary `.mp4` files remuxed from queued `.mkv` files, until they're discarded.
+#[derive(Default)]
+struct Remuxed(Mutex<Vec<String>>);
+
+/// Remuxes a queued `.mkv` to a temporary `.mp4` and returns its path, downloading FFmpeg first if needed.
+/// `progress` gets the fraction of FFmpeg downloaded, only when it's downloading.
+#[tauri::command]
+async fn remux(
+    app: AppHandle,
+    queue: State<'_, Queue>,
+    remuxed: State<'_, Remuxed>,
+    path: String,
+    progress: Channel<f64>,
+) -> Result<String, String> {
+    if !queue.0.lock().unwrap().contains(&path) {
+        return Err(format!("{path} wasn't sent from the right-click menu."));
+    }
+    let dir = app.path().local_data_dir().map_err(|e| format!("Couldn't find where to keep FFmpeg: {e}"))?;
+    let ffmpeg = ffmpeg::ensure(&dir.join("Heavensgate").join("ffmpeg"), |done| {
+        let _ = progress.send(done);
+    })
+    .await?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let output = std::env::temp_dir().join(format!("heavensgate-{nanos}.mp4"));
+    let result = ffmpeg::remux(&ffmpeg, Path::new(&path), &output).await;
+    if result.is_err() {
+        // FFmpeg may leave a partial file behind.
+        let _ = std::fs::remove_file(&output);
+    }
+    result?;
+    app.asset_protocol_scope().allow_file(&output).map_err(|e| e.to_string())?;
+    let output = output.to_string_lossy().into_owned();
+    remuxed.0.lock().unwrap().push(output.clone());
+    Ok(output)
+}
+
+/// Deletes a temporary `.mp4` from `remux`, whether it was sent or not; other paths are left alone.
+#[tauri::command]
+fn discard_remux(remuxed: State<'_, Remuxed>, path: String) {
+    let mut remuxed = remuxed.0.lock().unwrap();
+    if let Some(i) = remuxed.iter().position(|p| *p == path) {
+        remuxed.remove(i);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 /// A file's size, for the asset-protocol reads and the declared `size`.
 #[tauri::command]
 fn file_size(path: String) -> Result<u64, String> {
@@ -101,13 +148,14 @@ fn file_size(path: String) -> Result<u64, String> {
 async fn send_video(
     unremembered: State<'_, UnrememberedToken>,
     queue: State<'_, Queue>,
+    remuxed: State<'_, Remuxed>,
     path: String,
     upload: api::Upload,
     thumbnail: Vec<u8>,
     progress: Channel<u64>,
 ) -> Result<String, String> {
-    // Only files the right-click menu passed, whatever the webview asks for.
-    if !queue.0.lock().unwrap().contains(&path) {
+    // Only files the right-click menu passed (or their remuxes), whatever the webview asks for.
+    if !queue.0.lock().unwrap().contains(&path) && !remuxed.0.lock().unwrap().contains(&path) {
         return Err(format!("{path} wasn't sent from the right-click menu."));
     }
     let path = PathBuf::from(path);
@@ -163,6 +211,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(UnrememberedToken::default())
         .manage(Queue::default())
+        .manage(Remuxed::default())
         .setup(|app| {
             // args_os: args() panics on a path that isn't valid Unicode.
             if let Some(path) = std::env::args_os().nth(1) {
@@ -176,6 +225,8 @@ pub fn run() {
             sign_out,
             files_to_send,
             file_size,
+            remux,
+            discard_remux,
             send_video,
             copy_share_links
         ])
