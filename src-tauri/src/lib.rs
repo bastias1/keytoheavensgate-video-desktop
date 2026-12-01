@@ -114,13 +114,16 @@ async fn remux(
     .await?;
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let output = std::env::temp_dir().join(format!("heavensgate-{nanos}.mp4"));
-    let result = ffmpeg::remux(&ffmpeg, Path::new(&path), &output).await;
+    let result = async {
+        ffmpeg::remux(&ffmpeg, Path::new(&path), &output).await?;
+        app.asset_protocol_scope().allow_file(&output).map_err(|e| e.to_string())
+    }
+    .await;
     if result.is_err() {
         // FFmpeg may leave a partial file behind.
         let _ = std::fs::remove_file(&output);
     }
     result?;
-    app.asset_protocol_scope().allow_file(&output).map_err(|e| e.to_string())?;
     let output = output.to_string_lossy().into_owned();
     remuxed.0.lock().unwrap().push(output.clone());
     Ok(output)
@@ -230,6 +233,14 @@ pub fn run() {
             send_video,
             copy_share_links
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            // Closing the window mid-send skips the front end's discard_remux, so delete what's left here.
+            if let tauri::RunEvent::Exit = event {
+                for path in app.state::<Remuxed>().0.lock().unwrap().drain(..) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        });
 }

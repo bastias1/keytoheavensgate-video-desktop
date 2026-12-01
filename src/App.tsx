@@ -16,8 +16,9 @@ export default function App() {
       invoke<string[]>("files_to_send")
         .then(setFiles)
         .catch((e: unknown) => setError(String(e)));
+    // Read only once listening, so a file forwarded in between isn't missed.
     const unlisten = listen("files-changed", load);
-    load();
+    unlisten.then(load, (e: unknown) => setError(String(e)));
     return () => void unlisten.then((stop) => stop());
   }, []);
 

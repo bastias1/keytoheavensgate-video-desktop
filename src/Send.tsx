@@ -64,7 +64,9 @@ export function Send({ files }: { files: string[] }) {
       const links = statuses.flatMap((s) => (s?.step === "done" ? [s.link] : []));
       try {
         if (links.length > 0) await invoke("copy_share_links", { links });
-        if (links.length === files.length) await getCurrentWindow().close();
+        // Stay open if another launch added a file while the links were being copied.
+        const latest = await invoke<string[]>("files_to_send");
+        if (links.length === files.length && latest.length === files.length) await getCurrentWindow().close();
       } catch (e) {
         setCopyError(String(e));
       }

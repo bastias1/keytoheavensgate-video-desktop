@@ -16,15 +16,21 @@ const FFMPEG_SHA256: &str = "04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c724
 /// Called before each remux, so the hash is checked before each run.
 pub async fn ensure(dir: &Path, on_progress: impl Fn(f64)) -> Result<PathBuf, String> {
     let exe = dir.join("ffmpeg.exe");
-    if hash_matches(&exe, FFMPEG_SHA256)? {
+    if pinned(&exe).await? {
         return Ok(exe);
     }
     download(&exe, on_progress).await?;
-    if !hash_matches(&exe, FFMPEG_SHA256)? {
+    if !pinned(&exe).await? {
         let _ = std::fs::remove_file(&exe);
         return Err("The FFmpeg download didn't match its expected hash, so it was deleted. Try again later.".into());
     }
     Ok(exe)
+}
+
+/// `hash_matches` for the pinned build, off the async threads: it reads all 83 MB.
+async fn pinned(exe: &Path) -> Result<bool, String> {
+    let exe = exe.to_owned();
+    tokio::task::spawn_blocking(move || hash_matches(&exe, FFMPEG_SHA256)).await.map_err(|e| e.to_string())?
 }
 
 async fn download(exe: &Path, on_progress: impl Fn(f64)) -> Result<(), String> {
