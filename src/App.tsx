@@ -1,18 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { type FileToSend, Send } from "./Send";
+import { Send } from "./Send";
 import { SignInForm } from "./SignInForm";
 
-/** "Send to Heavensgate" opens the app with a file to send; the Start menu opens it without one. */
+/** "Send to Heavensgate" opens the app with files to send; the Start menu opens it without any. */
 export default function App() {
-  const [file, setFile] = useState<FileToSend | null | undefined>(undefined);
+  const [files, setFiles] = useState<string[] | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    invoke<FileToSend | null>("file_to_send")
-      .then(setFile)
-      .catch((e: unknown) => setError(String(e)));
+    // Later launches add files while this window is open; the list is append-only, so re-reading it is safe.
+    const load = () =>
+      invoke<string[]>("files_to_send")
+        .then(setFiles)
+        .catch((e: unknown) => setError(String(e)));
+    const unlisten = listen("files-changed", load);
+    load();
+    return () => void unlisten.then((stop) => stop());
   }, []);
 
   return (
@@ -25,8 +31,8 @@ export default function App() {
             {error}
           </p>
         )}
-        {file && <Send file={file} />}
-        {file === null && <Account />}
+        {files && files.length > 0 && <Send files={files} />}
+        {files?.length === 0 && <Account />}
       </div>
     </main>
   );

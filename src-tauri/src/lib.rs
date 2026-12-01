@@ -4,8 +4,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use keyring::Entry;
-use serde::Serialize;
-use tauri::{ipc::Channel, AppHandle, Manager, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_notification::NotificationExt;
 
@@ -71,34 +70,47 @@ async fn sign_out(unremembered: State<'_, UnrememberedToken>) -> Result<(), Stri
     Ok(())
 }
 
-/// The file the right-click menu passed as the first argument; None when opened from the Start menu.
-struct FileArgument(Option<PathBuf>);
+/// Every file "Send to Heavensgate" passed, in order: the first launch's argument, then each later launch's.
+/// Append-only, so the window keeps its order whenever it reads the list again.
+#[derive(Default)]
+struct Queue(Mutex<Vec<String>>);
 
-#[derive(Serialize)]
-struct FileToSend {
-    path: String,
-    size: u64,
+/// Queues a file the right-click menu passed and tells the window.
+fn queue_file(app: &AppHandle, path: String) -> tauri::Result<()> {
+    // The asset protocol's scope is empty in tauri.conf.json: the webview may read only the queued files.
+    app.asset_protocol_scope().allow_file(&path)?;
+    app.state::<Queue>().0.lock().unwrap().push(path);
+    app.emit("files-changed", ())
 }
 
-/// The file argument and its size, for the asset-protocol reads and the declared `size`.
+/// The files to send; empty when opened from the Start menu.
 #[tauri::command]
-fn file_to_send(file: State<'_, FileArgument>) -> Result<Option<FileToSend>, String> {
-    let Some(path) = &file.0 else { return Ok(None) };
-    let size = std::fs::metadata(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?.len();
-    Ok(Some(FileToSend { path: path.to_string_lossy().into_owned(), size }))
+fn files_to_send(queue: State<'_, Queue>) -> Vec<String> {
+    queue.0.lock().unwrap().clone()
 }
 
-/// Uploads the file argument (start, PUT with progress, thumbnail PUT, confirm) and returns its Share Link.
+/// A file's size, for the asset-protocol reads and the declared `size`.
+#[tauri::command]
+fn file_size(path: String) -> Result<u64, String> {
+    Ok(std::fs::metadata(&path).map_err(|e| format!("Couldn't read {path}: {e}"))?.len())
+}
+
+/// Uploads a queued file (start, PUT with progress, thumbnail PUT, confirm) and returns its Share Link.
 /// An ended session forgets the token and fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
 #[tauri::command]
 async fn send_video(
     unremembered: State<'_, UnrememberedToken>,
-    file: State<'_, FileArgument>,
+    queue: State<'_, Queue>,
+    path: String,
     upload: api::Upload,
     thumbnail: Vec<u8>,
     progress: Channel<u64>,
 ) -> Result<String, String> {
-    let path = file.0.clone().ok_or("No file to send.")?;
+    // Only files the right-click menu passed, whatever the webview asks for.
+    if !queue.0.lock().unwrap().contains(&path) {
+        return Err(format!("{path} wasn't sent from the right-click menu."));
+    }
+    let path = PathBuf::from(path);
     let token = current_token(&unremembered).ok_or(api::SIGN_IN_AGAIN)?;
     let link = async {
         let started = api::start(api::SITE_URL, &token, &upload).await?;
@@ -116,12 +128,17 @@ async fn send_video(
     link
 }
 
-/// Puts the Share Link on the clipboard and says so in a Windows notification.
+/// Puts the Share Links on the clipboard, one per line, and says so in a Windows notification.
 #[tauri::command]
-fn copy_share_link(app: AppHandle, link: String) -> Result<(), String> {
-    app.clipboard().write_text(link.as_str()).map_err(|e| format!("Couldn't copy the Share Link {link}: {e}"))?;
-    // The link is on the clipboard either way, so a notification that fails to show is only logged.
-    if let Err(e) = app.notification().builder().title("Share Link copied").body(&link).show() {
+fn copy_share_links(app: AppHandle, links: Vec<String>) -> Result<(), String> {
+    let text = links.join("\n");
+    app.clipboard().write_text(text.as_str()).map_err(|e| format!("Couldn't copy the Share Links {text}: {e}"))?;
+    let title = match links.len() {
+        1 => "Share Link copied".to_string(),
+        n => format!("{n} Share Links copied"),
+    };
+    // The links are on the clipboard either way, so a notification that fails to show is only logged.
+    if let Err(e) = app.notification().builder().title(title).body(&text).show() {
         eprintln!("notification failed: {e:?}");
     }
     Ok(())
@@ -130,19 +147,38 @@ fn copy_share_link(app: AppHandle, link: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Registered first: Windows starts one process per selected file, and each later one hands its file here and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(path) = argv.into_iter().nth(1) {
+                if let Err(e) = queue_file(app, path) {
+                    eprintln!("couldn't queue a file: {e}");
+                }
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .manage(UnrememberedToken::default())
+        .manage(Queue::default())
         .setup(|app| {
-            let file = std::env::args_os().nth(1).map(PathBuf::from);
-            if let Some(path) = &file {
-                // The asset protocol's scope is empty in tauri.conf.json: the webview may read only this file.
-                app.asset_protocol_scope().allow_file(path)?;
+            // args_os: args() panics on a path that isn't valid Unicode.
+            if let Some(path) = std::env::args_os().nth(1) {
+                queue_file(app.handle(), path.to_string_lossy().into_owned())?;
             }
-            app.manage(FileArgument(file));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![sign_in, current_user, sign_out, file_to_send, send_video, copy_share_link])
+        .invoke_handler(tauri::generate_handler![
+            sign_in,
+            current_user,
+            sign_out,
+            files_to_send,
+            file_size,
+            send_video,
+            copy_share_links
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
