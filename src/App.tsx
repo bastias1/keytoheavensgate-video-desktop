@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Send } from "./Send";
 import { SignInForm } from "./SignInForm";
+import { TitleBar } from "./TitleBar";
 
 /** "Send to Heavensgate" opens the app with files to send; the Start menu opens it without any. */
 export default function App() {
@@ -22,20 +24,28 @@ export default function App() {
     return () => void unlisten.then((stop) => stop());
   }, []);
 
+  const sending = files !== undefined && files.length > 0;
+  // The window starts hidden so it never flashes before it's in place; the Send Window shows itself once placed.
+  useEffect(() => {
+    if (!sending && (files || error)) void getCurrentWindow().show();
+  }, [sending, files, error]);
+
+  if (sending) return <Send files={files} error={error} />;
   return (
-    <main className="flex min-h-screen items-center justify-center px-6 py-10">
-      <div className="w-full max-w-sm">
-        <h1 className="mb-1 text-center text-5xl font-extralight tracking-tight">Heavensgate</h1>
-        <p className="mb-8 text-center text-lg font-light text-muted-foreground">Short videos, straight into Discord.</p>
-        {error && (
-          <p role="alert" className="text-center text-sm text-destructive">
-            {error}
-          </p>
-        )}
-        {files && files.length > 0 && <Send files={files} />}
-        {files?.length === 0 && <Account />}
-      </div>
-    </main>
+    <div className="flex h-screen flex-col">
+      <TitleBar />
+      <main className="flex flex-1 items-center justify-center px-6 pb-10">
+        <div className="w-full max-w-sm">
+          <h1 className="mb-8 text-center text-5xl font-extralight tracking-tight">Heavensgate</h1>
+          {error && (
+            <p role="alert" className="text-center text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          {files?.length === 0 && <Account />}
+        </div>
+      </main>
+    </div>
   );
 }
 

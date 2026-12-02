@@ -15,7 +15,10 @@
         "width": 440,
         "height": 600,
         "resizable": false,
-        "center": true
+        "maximizable": false,
+        "center": true,
+        "decorations": false,
+        "visible": false
       }
     ],
     "security": {
