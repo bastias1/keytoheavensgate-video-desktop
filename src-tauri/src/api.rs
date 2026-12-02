@@ -1,6 +1,8 @@
 //! Calls to the Heavensgate site. Each takes the site's base URL, so tests can point it at a mock server.
 
+use std::future::Future;
 use std::path::Path;
+use std::sync::Arc;
 
 use futures_util::TryStreamExt;
 use reqwest::{header, Body, Client, Response, StatusCode};
@@ -133,40 +135,61 @@ pub async fn confirm(site: &str, token: &str, id: &str, upload: &Upload) -> Resu
 }
 
 /// PUTs to a signed R2 URL. It's signed with the exact length, so Content-Length is set even for a streamed body.
-async fn put(url: &str, body: Body, content_type: &str, length: u64) -> Result<(), String> {
-    let res = Client::new()
-        .put(url)
-        .header(header::CONTENT_TYPE, content_type)
-        .header(header::CONTENT_LENGTH, length)
-        .body(body)
-        .send()
-        .await
-        .map_err(|e| {
-            eprintln!("upload failed: {e:?}");
-            "Upload failed. Check your connection and try again.".to_string()
-        })?;
-    if !res.status().is_success() {
-        return Err(format!("Upload failed (HTTP {}). Please try again.", res.status()));
+/// A 5xx is tried once more, with a fresh body from `body`: R2 has passing outages where Cloudflare says a retry
+/// is likely to work.
+async fn put<F: Future<Output = Result<Body, String>>>(
+    url: &str,
+    content_type: &str,
+    length: u64,
+    body: impl Fn() -> F,
+) -> Result<(), String> {
+    let mut retried = false;
+    loop {
+        let res = Client::new()
+            .put(url)
+            .header(header::CONTENT_TYPE, content_type)
+            .header(header::CONTENT_LENGTH, length)
+            .body(body().await?)
+            .send()
+            .await
+            .map_err(|e| {
+                eprintln!("upload failed: {e:?}");
+                "Upload failed. Check your connection and try again.".to_string()
+            })?;
+        let status = res.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        // R2's XML error (e.g. <Code>ServiceUnavailable</Code>) says why; it has no credentials in it.
+        eprintln!("upload got HTTP {status}: {}", res.text().await.unwrap_or_default());
+        if !status.is_server_error() || retried {
+            return Err(format!("Upload failed (HTTP {status}). Please try again."));
+        }
+        retried = true;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
-    Ok(())
 }
 
-/// Streams the Video from disk in 1 MB chunks, calling `on_progress` with the bytes read so far.
-pub async fn put_file(url: &str, path: &Path, on_progress: impl Fn(u64) + Send + 'static) -> Result<(), String> {
-    let file = tokio::fs::File::open(path).await.map_err(|e| format!("Couldn't read the Video: {e}"))?;
-    let length = file.metadata().await.map_err(|e| format!("Couldn't read the Video: {e}"))?.len();
-    let mut sent = 0;
-    let stream = ReaderStream::with_capacity(file, 1024 * 1024).inspect_ok(move |chunk| {
-        sent += chunk.len() as u64;
-        on_progress(sent);
-    });
-    put(url, Body::wrap_stream(stream), "video/mp4", length).await
+/// Streams the Video from disk in 1 MB chunks, calling `on_progress` with the bytes read so far (from 0 again on a retry).
+pub async fn put_file(url: &str, path: &Path, on_progress: impl Fn(u64) + Send + Sync + 'static) -> Result<(), String> {
+    let length = tokio::fs::metadata(path).await.map_err(|e| format!("Couldn't read the Video: {e}"))?.len();
+    let on_progress = Arc::new(on_progress);
+    put(url, "video/mp4", length, || async {
+        let file = tokio::fs::File::open(path).await.map_err(|e| format!("Couldn't read the Video: {e}"))?;
+        let on_progress = on_progress.clone();
+        let mut sent = 0;
+        let stream = ReaderStream::with_capacity(file, 1024 * 1024).inspect_ok(move |chunk| {
+            sent += chunk.len() as u64;
+            on_progress(sent);
+        });
+        Ok(Body::wrap_stream(stream))
+    })
+    .await
 }
 
 /// PUTs a small body held in memory, like the thumbnail.
 pub async fn put_bytes(url: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), String> {
-    let length = bytes.len() as u64;
-    put(url, bytes.into(), content_type, length).await
+    put(url, content_type, bytes.len() as u64, || async { Ok(bytes.clone().into()) }).await
 }
 
 /// Ends the session on the site.
@@ -307,14 +330,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_put_says_so() {
+    async fn a_failed_put_says_so_without_retrying() {
         let mut r2 = mockito::Server::new_async().await;
-        r2.mock("PUT", "/thumb").with_status(403).create_async().await;
+        let mock = r2.mock("PUT", "/thumb").with_status(403).expect(1).create_async().await;
 
         assert_eq!(
             put_bytes(&format!("{}/thumb", r2.url()), vec![1, 2, 3], "image/jpeg").await,
             Err("Upload failed (HTTP 403 Forbidden). Please try again.".into())
         );
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn an_r2_server_error_is_retried_once_with_the_whole_file() {
+        let content = "video bytes ".repeat(250_000);
+        let path = std::env::temp_dir().join("heavensgate-retry-test.mp4");
+        std::fs::write(&path, &content).unwrap();
+        let mut r2 = mockito::Server::new_async().await;
+        let failed = r2.mock("PUT", "/file").match_body(content.as_str()).with_status(503).expect(1).create_async().await;
+        let succeeded = r2.mock("PUT", "/file").match_body(content.as_str()).with_status(200).expect(1).create_async().await;
+
+        assert_eq!(put_file(&format!("{}/file", r2.url()), &path, |_| {}).await, Ok(()));
+        failed.assert_async().await;
+        succeeded.assert_async().await;
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_second_r2_server_error_is_shown() {
+        let mut r2 = mockito::Server::new_async().await;
+        let mock = r2.mock("PUT", "/thumb").with_status(503).expect(2).create_async().await;
+
+        assert_eq!(
+            put_bytes(&format!("{}/thumb", r2.url()), vec![1, 2, 3], "image/jpeg").await,
+            Err("Upload failed (HTTP 503 Service Unavailable). Please try again.".into())
+        );
+        mock.assert_async().await;
     }
 
     #[tokio::test]
