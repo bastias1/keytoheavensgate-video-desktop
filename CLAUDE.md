@@ -2,11 +2,11 @@
 
 ### Issue tracker
 
-Issues live in GitHub Issues for bastias1/keytoheavensgate-video-desktop (gh CLI). See `docs/agents/issue-tracker.md`.
+Issues live as markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Default five labels: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
+Default five roles, written as a `Status:` line in each issue file: needs-triage, needs-info, ready-for-agent, ready-for-human, wontfix. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
