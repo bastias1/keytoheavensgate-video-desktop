@@ -178,7 +178,7 @@ function usePlaceSendWindow(content: RefObject<HTMLElement | null>) {
       let monitor: Monitor | null;
       if (corner) {
         // Wherever it is now, so a window the User dragged grows from there.
-        const [at, size] = await Promise.all([win.outerPosition(), win.innerSize()]);
+        const [at, size] = await Promise.all([win.innerPosition(), win.innerSize()]);
         corner = { x: at.x + size.width, y: at.y + size.height };
         monitor = await currentMonitor();
       } else {
@@ -192,10 +192,11 @@ function usePlaceSendWindow(content: RefObject<HTMLElement | null>) {
         const rect = sendWindowRect(corner, TITLE_BAR_HEIGHT + element.offsetHeight, workArea, monitor.scaleFactor);
         // Moved first: reaching a screen with another scale makes Windows rescale the window and may shift it,
         // so the size is set after, then the position again.
-        const at = new PhysicalPosition(rect.x, rect.y);
-        await win.setPosition(at);
+        await win.setPosition(new PhysicalPosition(rect.x, rect.y));
         await win.setSize(new PhysicalSize(rect.width, rect.height));
-        await win.setPosition(at);
+        // `rect` is the visible window; setPosition places the outer frame, which has invisible resize borders.
+        const [outer, inner] = await Promise.all([win.outerPosition(), win.innerPosition()]);
+        await win.setPosition(new PhysicalPosition(rect.x - (inner.x - outer.x), rect.y - (inner.y - outer.y)));
       }
       // Only once: showing an already-visible window can activate it. No monitor found: shown where it is.
       if (!(await win.isVisible())) await win.show();
