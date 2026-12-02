@@ -201,11 +201,12 @@ pub fn run() {
         // Registered first: Windows starts one process per selected file, and each later one hands its file here and exits.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(path) = argv.into_iter().nth(1) {
+                // Not brought to the front: the Send Window already stays on top, and the User keeps working.
                 if let Err(e) = queue_file(app, path) {
                     eprintln!("couldn't queue a file: {e}");
                 }
-            }
-            if let Some(window) = app.get_webview_window("main") {
+            } else if let Some(window) = app.get_webview_window("main") {
+                // Opened again from the Start menu: bring the open window back.
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
