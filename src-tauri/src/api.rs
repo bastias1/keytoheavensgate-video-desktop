@@ -212,8 +212,8 @@ pub async fn hand_off(site: &str, token: &str) -> Result<String, String> {
         _ => {}
     }
     let handed: HandOff = res.json().await.map_err(|_| UNEXPECTED)?;
-    // It goes into a URL handed to Windows to open, so nothing but letters and digits.
-    if handed.token.is_empty() || !handed.token.chars().all(|c| c.is_ascii_alphanumeric()) {
+    // It goes into a URL handed to Windows to open, so only the URL-safe characters the site makes tokens from.
+    if handed.token.is_empty() || !handed.token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err(UNEXPECTED.into());
     }
     Ok(format!("{site}/api/auth/desktop/open?token={}", handed.token))
@@ -424,14 +424,14 @@ mod tests {
         let mock = site
             .mock("POST", "/api/auth/desktop/hand-off")
             .match_header("authorization", "Bearer tok.sig")
-            .with_body(r#"{"token":"once"}"#)
+            .with_body(r#"{"token":"On-ce_9"}"#)
             .create_async()
             .await;
 
         let link = hand_off(&site.url(), "tok.sig").await;
 
         mock.assert_async().await;
-        assert_eq!(link, Ok(format!("{}/api/auth/desktop/open?token=once", site.url())));
+        assert_eq!(link, Ok(format!("{}/api/auth/desktop/open?token=On-ce_9", site.url())));
     }
 
     #[tokio::test]
@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_hand_off_token_that_isnt_plain_letters_and_digits_is_refused() {
+    async fn a_hand_off_token_with_characters_a_url_would_misread_is_refused() {
         let mut site = mockito::Server::new_async().await;
         site.mock("POST", "/api/auth/desktop/hand-off").with_body(r#"{"token":"a&calc"}"#).create_async().await;
 
