@@ -22,12 +22,12 @@ The app talks to `https://videos.keytoheavensgate.me`. To point a build at anoth
 
 ## Release
 
-1. Bump `version` in `src-tauri/Cargo.toml` (and `package.json`).
-2. If this release breaks the upload API, raise `MIN_DESKTOP_APP_VERSION` in the site's `src/lib/desktop.ts` to this version, and deploy the site after the installer is up.
-3. From this folder, with the site's repository checked out next to it (`..\keytoheavensgate-video-web`) and its `.env.local` holding the production `R2_*` variables and `MEDIA_URL`:
+1. Bump `version` in `src-tauri/Cargo.toml` (and `package.json`). Every release needs a new version: the installer is uploaded under it, and a reused name can be served stale from the CDN or browser cache.
+2. From this folder, with the site's repository checked out next to it (`..\keytoheavensgate-video-web`) and its `.env.local` holding the production `R2_*` variables and `MEDIA_URL`:
 
    ```powershell
    ./release.ps1
    ```
 
-   It builds the installer and uploads it to R2 as `desktop/Heavensgate-Setup.exe`, which the Settings page links. Pass `-Site <path>` if the site's repository is somewhere else.
+   It builds the installer and uploads it to R2 as `desktop/Heavensgate-Setup-<version>.exe`. Pass `-Site <path>` if the site's repository is somewhere else.
+3. In the site's `src/lib/desktop.ts`, set `LATEST_DESKTOP_APP_VERSION` to this version, so the Desktop App dialog's Download button links the new installer. If this release breaks the upload API, also raise `MIN_DESKTOP_APP_VERSION` to it. Deploy the site only after the installer is up.
