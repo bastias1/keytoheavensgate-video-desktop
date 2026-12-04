@@ -1,3 +1,4 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
@@ -12,6 +13,10 @@ import { TitleBar } from "./TitleBar";
 export default function App() {
   const [files, setFiles] = useState<string[] | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
+  const [version, setVersion] = useState("");
+
+  // The label is optional: without a version it just doesn't show, so a failure isn't an error to surface.
+  useEffect(() => void getVersion().then(setVersion, () => {}), []);
 
   useEffect(() => {
     // Later launches add files while this window is open; the list is append-only, so re-reading it is safe.
@@ -34,7 +39,7 @@ export default function App() {
 
   if (sending) return <Send files={files} error={error} />;
   return (
-    <div className="flex h-screen flex-col">
+    <div className="relative flex h-screen flex-col">
       <TitleBar />
       <main className="flex flex-1 items-center justify-center px-6 pb-10">
         <div className="w-full max-w-sm">
@@ -47,6 +52,7 @@ export default function App() {
           {files?.length === 0 && <Account />}
         </div>
       </main>
+      {version && <p className="absolute bottom-2 w-full text-center text-xs text-muted-foreground">v{version}</p>}
     </div>
   );
 }
