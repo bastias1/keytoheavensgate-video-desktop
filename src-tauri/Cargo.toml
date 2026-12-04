@@ -1,6 +1,6 @@
 [package]
 name = "heavensgate"
-version = "0.1.0"
+version = "0.2.0"
 description = "Heavensgate Desktop App: Send to Heavensgate from the Windows right-click menu"
 edition = "2024"
 
