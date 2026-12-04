@@ -11,7 +11,7 @@ import { SignInForm } from "./SignInForm";
 import { TITLE_BAR_HEIGHT, TitleBar } from "./TitleBar";
 
 /** `api::SIGN_IN_AGAIN` in Rust: the error for an ended (or missing) session. */
-const SIGN_IN_AGAIN = "Sign in again.";
+export const SIGN_IN_AGAIN = "Sign in again.";
 
 /**
  * The Send Window: sends the files one at a time, showing only the current one, then copies every Share Link

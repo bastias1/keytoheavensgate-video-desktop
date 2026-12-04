@@ -179,6 +179,21 @@ async fn send_video(
     link
 }
 
+/// Opens Your Videos in the default browser, signed in as this app's User.
+/// An ended session forgets the token and fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
+#[tauri::command]
+async fn open_your_videos(unremembered: State<'_, UnrememberedToken>) -> Result<(), String> {
+    let token = current_token(&unremembered).ok_or(api::SIGN_IN_AGAIN)?;
+    let handed = api::hand_off(api::SITE_URL, &token).await;
+    if matches!(&handed, Err(e) if e == api::SIGN_IN_AGAIN) {
+        forget_token(&unremembered);
+    }
+    let url = format!("{}/api/auth/desktop/open?token={}", api::SITE_URL, handed?);
+    // Explorer hands a URL to the default browser; hand_off allows only letters and digits in the token.
+    std::process::Command::new("explorer").arg(&url).spawn().map_err(|e| format!("Couldn't open your browser: {e}"))?;
+    Ok(())
+}
+
 /// Puts the Share Links on the clipboard, one per line, and says so in a Windows notification.
 #[tauri::command]
 fn copy_share_links(app: AppHandle, links: Vec<String>) -> Result<(), String> {
@@ -232,6 +247,7 @@ pub fn run() {
             remux,
             discard_remux,
             send_video,
+            open_your_videos,
             copy_share_links
         ])
         .build(tauri::generate_context!())

@@ -4,9 +4,13 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] `api::hand_off` returns the token, `SIGN_IN_AGAIN` on a 401, and the usual message when the site can't be reached; mockito tests cover each
-- [ ] A command opens the browser at the open URL
-- [ ] The button, its pending state and its error in the Account Window
+- [x] `api::hand_off` returns the token, `SIGN_IN_AGAIN` on a 401, and the usual message when the site can't be reached; mockito tests cover each
+- [x] A command opens the browser at the open URL
+- [x] The button, its pending state and its error in the Account Window
 - [ ] Manual: click it logged out of the browser, and logged in as someone else
+
+## Comments
+
+**2026-12-04 (Claude):** Built. `api::hand_off` has 4 mockito tests: the token, `SIGN_IN_AGAIN` on a 401, a refusal message, and a token that isn't only letters and digits refused, because it goes into a URL handed to Windows. The unreachable-site message comes from the shared `send` and is already tested. `open_your_videos` opens the browser with `explorer <url>`, so no new dependency. Seen in a browser with the Tauri calls faked: the button, "Opening…", and the unreachable-site error in the card. Not seen: a real browser actually opening and getting signed in. That needs the website branch `desktop-hand-off` deployed, or a build pointed at a local site with `HEAVENSGATE_SITE_URL`.

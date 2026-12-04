@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Send } from "./Send";
+import { Send, SIGN_IN_AGAIN } from "./Send";
 import { SignInForm } from "./SignInForm";
 import { Title } from "./Title";
 import { TitleBar } from "./TitleBar";
@@ -88,11 +88,35 @@ function Account() {
 
 function SignedIn({ username, onSignedOut }: { username: string; onSignedOut: () => void }) {
   const [pending, setPending] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return (
     <div className="glass flex flex-col gap-4 rounded-3xl p-6 text-center">
       <p>
         Logged in as <span className="font-medium">{username}</span>
       </p>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <Button
+        disabled={opening}
+        onClick={async () => {
+          setOpening(true);
+          setError(null);
+          try {
+            await invoke("open_your_videos");
+          } catch (e) {
+            if (e === SIGN_IN_AGAIN) return onSignedOut();
+            setError(e instanceof Error ? e.message : String(e));
+          } finally {
+            setOpening(false);
+          }
+        }}
+      >
+        {opening ? "Opening…" : "Your Videos"}
+      </Button>
       <Button
         variant="outline"
         disabled={pending}
