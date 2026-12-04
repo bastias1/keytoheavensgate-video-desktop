@@ -1,9 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { SIGN_IN_AGAIN } from "@/lib/send-queue";
+import * as desktop from "@/lib/desktop";
 import { Send } from "./Send";
 import { SignInForm } from "./SignInForm";
 import { Title } from "./Title";
@@ -17,9 +16,10 @@ export default function App() {
   useEffect(() => {
     // Later launches add files while this window is open; the list is append-only, so re-reading it is safe.
     const load = () =>
-      invoke<string[]>("files_to_send")
+      desktop
+        .filesToSend()
         .then(setFiles)
-        .catch((e: unknown) => setError(String(e)));
+        .catch((e: Error) => setError(e.message));
     // Read only once listening, so a file forwarded in between isn't missed.
     const unlisten = listen("files-changed", load);
     unlisten.then(load, (e: unknown) => setError(String(e)));
@@ -59,11 +59,11 @@ function Account() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    invoke<string | null>("current_user")
+    desktop
+      .currentUser()
       .then((username) => setSignIn(username ? { state: "signed-in", username } : { state: "signed-out" }))
-      .catch((e: unknown) => {
-        // Commands reject with their message string; a broken bridge rejects with an Error.
-        setError(e instanceof Error ? e.message : String(e));
+      .catch((e: Error) => {
+        setError(e.message);
         setSignIn({ state: "signed-out" });
       });
   }, []);
@@ -107,10 +107,10 @@ function SignedIn({ username, onSignedOut }: { username: string; onSignedOut: ()
           setOpening(true);
           setError(null);
           try {
-            await invoke("open_your_videos");
+            await desktop.openYourVideos();
           } catch (e) {
-            if (e === SIGN_IN_AGAIN) return onSignedOut();
-            setError(e instanceof Error ? e.message : String(e));
+            if (e instanceof desktop.SignInAgain) return onSignedOut();
+            setError((e as Error).message);
           } finally {
             setOpening(false);
           }
@@ -123,7 +123,7 @@ function SignedIn({ username, onSignedOut }: { username: string; onSignedOut: ()
         disabled={pending}
         onClick={async () => {
           setPending(true);
-          await invoke("sign_out");
+          await desktop.signOut();
           onSignedOut();
         }}
       >

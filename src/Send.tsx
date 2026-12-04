@@ -1,4 +1,4 @@
-import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { currentMonitor, cursorPosition, getCurrentWindow, monitorFromPoint, type Monitor } from "@tauri-apps/api/window";
 import { FileVideo } from "lucide-react";
@@ -6,7 +6,8 @@ import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } fro
 import { Progress } from "@/components/ui/progress";
 import { sendWindowRect, workAreaCorner } from "@/lib/placement";
 import { fileName, type Status } from "@/lib/queue-summary";
-import { createSendQueue, SIGN_IN_AGAIN } from "@/lib/send-queue";
+import * as desktop from "@/lib/desktop";
+import { createSendQueue } from "@/lib/send-queue";
 import { checkFile, type ByteRanges } from "@/lib/upload-check";
 import { SignInForm } from "./SignInForm";
 import { TITLE_BAR_HEIGHT, TitleBar } from "./TitleBar";
@@ -16,8 +17,8 @@ export function Send({ files, error }: { files: string[]; error: string | null }
   const [queue] = useState(() =>
     createSendQueue({
       sendOne,
-      copyShareLinks: (links) => invoke("copy_share_links", { links }),
-      filesToSend: () => invoke<string[]>("files_to_send"),
+      copyShareLinks: desktop.copyShareLinks,
+      filesToSend: desktop.filesToSend,
       close: () => getCurrentWindow().close(),
     }),
   );
@@ -167,29 +168,28 @@ function usePlaceSendWindow(content: RefObject<HTMLElement | null>) {
   }, [content]);
 }
 
-/** Checks one file, uploads it with its thumbnail and returns its Share Link; throws `SIGN_IN_AGAIN` when logged out. */
+/** Checks one file, uploads it with its thumbnail and returns its Share Link; throws `SignInAgain` when logged out. */
 async function sendOne(path: string, show: (status: Status) => void): Promise<string> {
   show({ step: "working", label: "Checking who is logged in…" });
-  if (!(await invoke<string | null>("current_user"))) throw SIGN_IN_AGAIN;
+  if (!(await desktop.currentUser())) throw new desktop.SignInAgain();
   if (!/\.mkv$/i.test(path)) return sendMp4(path, path, show);
 
   show({ step: "working", label: "Converting to MP4…" });
-  const download = new Channel<number>();
-  download.onmessage = (done) =>
-    show(done < 1 ? { step: "working", label: "Downloading FFmpeg (only once)…", progress: done } : { step: "working", label: "Converting to MP4…" });
-  const mp4 = await invoke<string>("remux", { path, progress: download });
+  const mp4 = await desktop.remux(path, (done) =>
+    show(done < 1 ? { step: "working", label: "Downloading FFmpeg (only once)…", progress: done } : { step: "working", label: "Converting to MP4…" }),
+  );
   try {
     // The checks run on the remux, so HEVC inside an .mkv is still refused.
     return await sendMp4(mp4, path, show);
   } finally {
-    await invoke("discard_remux", { path: mp4 });
+    await desktop.discardRemux(mp4);
   }
 }
 
 /** Checks and uploads `mp4`, titled after `original` (the file the User picked). */
 async function sendMp4(mp4: string, original: string, show: (status: Status) => void): Promise<string> {
   show({ step: "working", label: "Checking the Video…" });
-  const size = await invoke<number>("file_size", { path: mp4 });
+  const size = await desktop.fileSize(mp4);
   const url = convertFileSrc(mp4);
   const check = await checkFile(assetRanges(url, size));
   if (!check.ok) throw new Error(check.reason);
@@ -198,17 +198,10 @@ async function sendMp4(mp4: string, original: string, show: (status: Status) => 
   // Cut to 100 UTF-16 units like the site counts, without leaving half an emoji.
   const title = fileName(original).replace(/\.[^.]+$/, "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, "");
   const upload = { title, size, width: check.width, height: check.height, duration: check.duration };
-  const progress = new Channel<number>();
-  progress.onmessage = (sent) =>
-    show(sent < size ? { step: "uploading", sent, size } : { step: "working", label: "Finishing…", progress: 1 });
   show({ step: "uploading", sent: 0, size });
-  return invoke<string>("send_video", {
-    path: mp4,
-    upload,
-    // Plain numbers: a Uint8Array would reach Rust as an object, not a Vec<u8>.
-    thumbnail: Array.from(new Uint8Array(await thumbnail.arrayBuffer())),
-    progress,
-  });
+  return desktop.sendVideo(mp4, upload, thumbnail, (sent) =>
+    show(sent < size ? { step: "uploading", sent, size } : { step: "working", label: "Finishing…", progress: 1 }),
+  );
 }
 
 /** Reads byte ranges of the file through the asset protocol, so a 400 MB Video is never loaded whole. */

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Status } from "@/lib/queue-summary";
-import { createSendQueue, SIGN_IN_AGAIN } from "@/lib/send-queue";
+import { SignInAgain } from "@/lib/desktop";
+import { createSendQueue } from "@/lib/send-queue";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -52,7 +53,7 @@ test("the same list again (StrictMode's second effect run) sends nothing twice",
 test("an ended session pauses for a log-in, then sends the same file again", async () => {
   const { queue, sends } = fakeDesktop();
   queue.setFiles(["a.mp4"]);
-  sends[0].reject(SIGN_IN_AGAIN);
+  sends[0].reject(new SignInAgain());
   await flush();
   expect(queue.view()).toMatchObject({ signIn: true, failed: [], current: { name: "a.mp4", line: "Waiting…" } });
   await vi.advanceTimersByTimeAsync(5000);
@@ -110,7 +111,7 @@ test("a file added while the links are copied keeps the window open", async () =
 
 test("a copy that fails is shown", async () => {
   const { queue, sends, desktop } = fakeDesktop(["a.mp4"]);
-  desktop.copyShareLinks.mockRejectedValueOnce("Couldn't copy the Share Links.");
+  desktop.copyShareLinks.mockRejectedValueOnce(new Error("Couldn't copy the Share Links."));
   queue.setFiles(["a.mp4"]);
   sends[0].resolve("https://site/v/a");
   await vi.advanceTimersByTimeAsync(1000);

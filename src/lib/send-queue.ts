@@ -1,11 +1,9 @@
+import { SignInAgain } from "@/lib/desktop";
 import { summarize, type Status } from "@/lib/queue-summary";
-
-/** `api::SIGN_IN_AGAIN` in Rust: the error for an ended (or missing) session. */
-export const SIGN_IN_AGAIN = "Sign in again.";
 
 /** What the Send Queue needs from the app. */
 export type SendQueueDesktop = {
-  /** Sends one file and returns its Share Link; rejects with `SIGN_IN_AGAIN` when logged out. */
+  /** Sends one file and returns its Share Link; rejects with `SignInAgain` when logged out. */
   sendOne(path: string, show: (status: Status) => void): Promise<string>;
   copyShareLinks(links: string[]): Promise<void>;
   /** Every file passed so far, read again from the app. */
@@ -60,8 +58,7 @@ export function createSendQueue(desktop: SendQueueDesktop, quietMs = 1000) {
     desktop.sendOne(files[next], (status) => settled || set(next, status)).then(
       (link) => settle({ step: "done", link }),
       (e: unknown) => {
-        // Commands reject with their message string; the checks and the thumbnail throw Errors.
-        if (e !== SIGN_IN_AGAIN) return settle({ step: "failed", message: e instanceof Error ? e.message : String(e) });
+        if (!(e instanceof SignInAgain)) return settle({ step: "failed", message: e instanceof Error ? e.message : String(e) });
         // Back to waiting: it's sent again after logging in.
         signIn = true;
         settle(undefined);
@@ -78,7 +75,7 @@ export function createSendQueue(desktop: SendQueueDesktop, quietMs = 1000) {
       const latest = await desktop.filesToSend();
       if (links.length === count && latest.length === count) await desktop.close();
     } catch (e) {
-      copyError = String(e);
+      copyError = e instanceof Error ? e.message : String(e);
       update();
     }
   }
