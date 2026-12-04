@@ -47,6 +47,12 @@ test("a file over the site's size limit is refused, in decimal units", () => {
   });
 });
 
+test("an uneven size limit is rounded down, so the file really is over it", () => {
+  const over = (maxBytes: number) => checkMetadata({ ...clip, size: maxBytes + 1 }, { ...site, maxBytes });
+  expect(over(2_160_000_000)).toMatchObject({ reason: expect.stringMatching(/over 2\.1 GB\./) });
+  expect(over(999_960_000)).toMatchObject({ reason: expect.stringMatching(/over 999\.9 MB\./) });
+});
+
 test("each side must be between 64 and 3840 pixels", () => {
   expect(checkMetadata({ ...clip, width: 3840, height: 64 }).ok).toBe(true);
   expect(checkMetadata({ ...clip, width: 3841 }).ok).toBe(false);

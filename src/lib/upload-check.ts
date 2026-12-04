@@ -7,8 +7,8 @@ import { createFile, MP4BoxBuffer, type Movie } from "mp4box";
 /** The site's Upload Limits (`api::Limits`); `maxSeconds` is null while there is no length limit. */
 export type UploadLimits = { maxBytes: number; maxSeconds: number | null };
 
-/** Decimal units, like the site's messages: 2000000000 is "2 GB". */
-const bytes = (n: number) => (n >= 1e9 ? `${parseFloat((n / 1e9).toFixed(1))} GB` : `${parseFloat((n / 1e6).toFixed(1))} MB`);
+/** Decimal units, like the site's messages: 2000000000 is "2 GB". Rounded down, so "over" it stays true. */
+const bytes = (n: number) => (n >= 1e9 ? `${Math.floor(n / 1e8) / 10} GB` : `${Math.floor(n / 1e5) / 10} MB`);
 
 export type UploadCheck = { ok: true; width: number; height: number; duration: number } | { ok: false; reason: string };
 

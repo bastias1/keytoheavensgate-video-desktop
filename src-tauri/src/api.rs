@@ -103,11 +103,12 @@ struct Refusal {
 
 /// Posts to the upload API and reads its JSON reply.
 async fn upload_api<T: for<'de> Deserialize<'de>>(site: &str, path: &str, token: &str, body: &impl Serialize) -> Result<T, String> {
-    reply(send(site, client().post(format!("{site}/api/desktop/{path}")).bearer_auth(token).json(body)).await?).await
+    let res = send(site, client().post(format!("{site}/api/desktop/{path}")).bearer_auth(token).json(body)).await?;
+    reply(res, "Heavensgate couldn't take the Video").await
 }
 
-/// Reads an upload API reply; a refusal becomes the site's `{ error }` message.
-async fn reply<T: for<'de> Deserialize<'de>>(res: Response) -> Result<T, String> {
+/// Reads an upload API reply; a refusal becomes the site's `{ error }` message, any other failure `failed (status).`
+async fn reply<T: for<'de> Deserialize<'de>>(res: Response, failed: &str) -> Result<T, String> {
     let status = res.status();
     if status == StatusCode::UNAUTHORIZED {
         return Err(SIGN_IN_AGAIN.into());
@@ -115,7 +116,7 @@ async fn reply<T: for<'de> Deserialize<'de>>(res: Response) -> Result<T, String>
     if !status.is_success() {
         return Err(match res.json::<Refusal>().await {
             Ok(refusal) => refusal.error,
-            Err(_) => format!("Heavensgate couldn't take the Video ({status})."),
+            Err(_) => format!("{failed} ({status})."),
         });
     }
     res.json().await.map_err(|_| UNEXPECTED.into())
@@ -131,7 +132,8 @@ pub struct Limits {
 
 /// Asks the site for the Upload Limits; needs no session.
 pub async fn limits(site: &str) -> Result<Limits, String> {
-    reply(send(site, client().get(format!("{site}/api/desktop/limits"))).await?).await
+    let res = send(site, client().get(format!("{site}/api/desktop/limits"))).await?;
+    reply(res, "Heavensgate couldn't say how large or long a Video may be").await
 }
 
 /// Declares the Video; the site checks it and signs the upload URLs.
@@ -418,6 +420,14 @@ mod tests {
 
         assert_eq!(limits(&site.url()).await, Ok(Limits { max_bytes: 2_000_000_000, max_seconds: None }));
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn limits_the_site_lacks_say_so_without_blaming_the_video() {
+        let mut site = mockito::Server::new_async().await;
+        site.mock("GET", "/api/desktop/limits").with_status(404).create_async().await;
+
+        assert_eq!(limits(&site.url()).await, Err("Heavensgate couldn't say how large or long a Video may be (404 Not Found).".into()));
     }
 
     #[tokio::test]
