@@ -47,11 +47,11 @@ test("failed files are listed by name with their reason", () => {
   const result = summarize(files, [
     { step: "failed", message: "This Video is HEVC." },
     { step: "done", link: "x" },
-    { step: "failed", message: "This file is over 400 MB." },
+    { step: "failed", message: "This file is over 2 GB." },
   ]);
   expect(result.position).toBe(4);
   expect(result.failed).toEqual([
     { name: "a.mp4", message: "This Video is HEVC." },
-    { name: "c.mkv", message: "This file is over 400 MB." },
+    { name: "c.mkv", message: "This file is over 2 GB." },
   ]);
 });

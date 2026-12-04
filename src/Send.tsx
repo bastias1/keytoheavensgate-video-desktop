@@ -191,7 +191,7 @@ async function sendMp4(mp4: string, original: string, show: (status: Status) => 
   show({ step: "working", label: "Checking the Video…" });
   const size = await desktop.fileSize(mp4);
   const url = convertFileSrc(mp4);
-  const check = await checkFile(assetRanges(url, size));
+  const check = await checkFile(assetRanges(url, size), await desktop.uploadLimits());
   if (!check.ok) throw new Error(check.reason);
   const thumbnail = await makeThumbnail(url);
 
@@ -204,7 +204,7 @@ async function sendMp4(mp4: string, original: string, show: (status: Status) => 
   );
 }
 
-/** Reads byte ranges of the file through the asset protocol, so a 400 MB Video is never loaded whole. */
+/** Reads byte ranges of the file through the asset protocol, so a large Video is never loaded whole. */
 function assetRanges(url: string, size: number): ByteRanges {
   return {
     size,

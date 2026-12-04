@@ -29,7 +29,7 @@ export function summarize(files: string[], statuses: (Status | undefined)[]) {
   };
 }
 
-// Decimal MB, like the site's 400 MB limit.
+// Decimal MB, like the site's Upload Limits.
 const mb = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;

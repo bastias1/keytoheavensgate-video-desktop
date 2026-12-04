@@ -101,9 +101,13 @@ struct Refusal {
     error: String,
 }
 
-/// Posts to the upload API and reads its JSON reply; a refusal becomes the site's `{ error }` message.
+/// Posts to the upload API and reads its JSON reply.
 async fn upload_api<T: for<'de> Deserialize<'de>>(site: &str, path: &str, token: &str, body: &impl Serialize) -> Result<T, String> {
-    let res = send(site, client().post(format!("{site}/api/desktop/{path}")).bearer_auth(token).json(body)).await?;
+    reply(send(site, client().post(format!("{site}/api/desktop/{path}")).bearer_auth(token).json(body)).await?).await
+}
+
+/// Reads an upload API reply; a refusal becomes the site's `{ error }` message.
+async fn reply<T: for<'de> Deserialize<'de>>(res: Response) -> Result<T, String> {
     let status = res.status();
     if status == StatusCode::UNAUTHORIZED {
         return Err(SIGN_IN_AGAIN.into());
@@ -115,6 +119,19 @@ async fn upload_api<T: for<'de> Deserialize<'de>>(site: &str, path: &str, token:
         });
     }
     res.json().await.map_err(|_| UNEXPECTED.into())
+}
+
+/// The site's Upload Limits (its ADR 0006); `max_seconds` is None while there is no length limit.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Limits {
+    pub max_bytes: u64,
+    pub max_seconds: Option<f64>,
+}
+
+/// Asks the site for the Upload Limits; needs no session.
+pub async fn limits(site: &str) -> Result<Limits, String> {
+    reply(send(site, client().get(format!("{site}/api/desktop/limits"))).await?).await
 }
 
 /// Declares the Video; the site checks it and signs the upload URLs.
@@ -386,6 +403,20 @@ mod tests {
             put_bytes(&format!("{}/thumb", r2.url()), vec![1, 2, 3], "image/jpeg").await,
             Err("Upload failed (HTTP 503 Service Unavailable). Please try again.".into())
         );
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn limits_are_read_from_the_site_with_the_app_version() {
+        let mut site = mockito::Server::new_async().await;
+        let mock = site
+            .mock("GET", "/api/desktop/limits")
+            .match_header("x-desktop-app-version", env!("CARGO_PKG_VERSION"))
+            .with_body(r#"{"maxBytes":2000000000,"maxSeconds":null}"#)
+            .create_async()
+            .await;
+
+        assert_eq!(limits(&site.url()).await, Ok(Limits { max_bytes: 2_000_000_000, max_seconds: None }));
         mock.assert_async().await;
     }
 

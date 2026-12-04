@@ -8,6 +8,10 @@ The Windows program, named keytoheavensgate, a User installs to send Videos to H
 The files the User picked with Send to keytoheavensgate, in the order they were passed, and the temporary `.mp4` made from each `.mkv`. The app reads and sends only these.
 _Avoid_: queue, allow-list
 
+**Upload Limits**:
+The largest size and longest length a Video may have. The site sets them; the app asks the site for them before checking each Video.
+_Avoid_: Caps, quotas, max size
+
 ## Windows
 
 **Send Window**:
