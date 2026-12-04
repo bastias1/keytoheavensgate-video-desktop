@@ -1,10 +1,11 @@
-import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import * as desktop from "@/lib/desktop";
 import { Send } from "./Send";
 import { SignInForm } from "./SignInForm";
+import { Title } from "./Title";
 import { TitleBar } from "./TitleBar";
 
 /** "Send to Heavensgate" opens the app with files to send; the Start menu opens it without any. */
@@ -15,9 +16,10 @@ export default function App() {
   useEffect(() => {
     // Later launches add files while this window is open; the list is append-only, so re-reading it is safe.
     const load = () =>
-      invoke<string[]>("files_to_send")
+      desktop
+        .filesToSend()
         .then(setFiles)
-        .catch((e: unknown) => setError(String(e)));
+        .catch((e: Error) => setError(e.message));
     // Read only once listening, so a file forwarded in between isn't missed.
     const unlisten = listen("files-changed", load);
     unlisten.then(load, (e: unknown) => setError(String(e)));
@@ -36,7 +38,7 @@ export default function App() {
       <TitleBar />
       <main className="flex flex-1 items-center justify-center px-6 pb-10">
         <div className="w-full max-w-sm">
-          <h1 className="mb-8 text-center text-5xl font-extralight tracking-tight">Heavensgate</h1>
+          <Title />
           {error && (
             <p role="alert" className="text-center text-sm text-destructive">
               {error}
@@ -57,11 +59,11 @@ function Account() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    invoke<string | null>("current_user")
+    desktop
+      .currentUser()
       .then((username) => setSignIn(username ? { state: "signed-in", username } : { state: "signed-out" }))
-      .catch((e: unknown) => {
-        // Commands reject with their message string; a broken bridge rejects with an Error.
-        setError(e instanceof Error ? e.message : String(e));
+      .catch((e: Error) => {
+        setError(e.message);
         setSignIn({ state: "signed-out" });
       });
   }, []);
@@ -87,17 +89,41 @@ function Account() {
 
 function SignedIn({ username, onSignedOut }: { username: string; onSignedOut: () => void }) {
   const [pending, setPending] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   return (
     <div className="glass flex flex-col gap-4 rounded-3xl p-6 text-center">
       <p>
         Logged in as <span className="font-medium">{username}</span>
       </p>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      <Button
+        disabled={opening}
+        onClick={async () => {
+          setOpening(true);
+          setError(null);
+          try {
+            await desktop.openYourVideos();
+          } catch (e) {
+            if (e instanceof desktop.SignInAgain) return onSignedOut();
+            setError((e as Error).message);
+          } finally {
+            setOpening(false);
+          }
+        }}
+      >
+        {opening ? "Opening…" : "Your Videos"}
+      </Button>
       <Button
         variant="outline"
         disabled={pending}
         onClick={async () => {
           setPending(true);
-          await invoke("sign_out");
+          await desktop.signOut();
           onSignedOut();
         }}
       >

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 export function TitleBar({ wordmark = false }: { wordmark?: boolean }) {
   return (
     <header data-tauri-drag-region="deep" className="flex h-10 shrink-0 items-center gap-1 pr-1 pl-4 select-none">
-      {wordmark && <span className="text-sm font-light tracking-tight">Heavensgate</span>}
+      {wordmark && <span className="text-sm font-light tracking-tight">keytoheavensgate</span>}
       <Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Minimise" onClick={() => void getCurrentWindow().minimize()}>
         <Minus />
       </Button>

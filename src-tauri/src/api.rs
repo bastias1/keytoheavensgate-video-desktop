@@ -198,6 +198,27 @@ pub async fn sign_out(site: &str, token: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct HandOff {
+    token: String,
+}
+
+/// The link that signs a browser in as this session's User: its token works once, within a minute (the site's ADR 0005).
+pub async fn hand_off(site: &str, token: &str) -> Result<String, String> {
+    let res = send(site, client().post(format!("{site}/api/auth/desktop/hand-off")).bearer_auth(token)).await?;
+    match res.status() {
+        StatusCode::UNAUTHORIZED => return Err(SIGN_IN_AGAIN.into()),
+        status if !status.is_success() => return Err(format!("Heavensgate couldn't open Your Videos ({status}).")),
+        _ => {}
+    }
+    let handed: HandOff = res.json().await.map_err(|_| UNEXPECTED)?;
+    // It goes into a URL handed to Windows to open, so only the URL-safe characters the site makes tokens from.
+    if handed.token.is_empty() || !handed.token.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(UNEXPECTED.into());
+    }
+    Ok(format!("{site}/api/auth/desktop/open?token={}", handed.token))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,6 +415,49 @@ mod tests {
         assert_eq!(
             username("http://127.0.0.1:9", "tok").await,
             Err("Couldn't reach Heavensgate at http://127.0.0.1:9. Check your connection and try again.".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hand_off_returns_the_token_the_browser_opens() {
+        let mut site = mockito::Server::new_async().await;
+        let mock = site
+            .mock("POST", "/api/auth/desktop/hand-off")
+            .match_header("authorization", "Bearer tok.sig")
+            .with_body(r#"{"token":"On-ce_9"}"#)
+            .create_async()
+            .await;
+
+        let link = hand_off(&site.url(), "tok.sig").await;
+
+        mock.assert_async().await;
+        assert_eq!(link, Ok(format!("{}/api/auth/desktop/open?token=On-ce_9", site.url())));
+    }
+
+    #[tokio::test]
+    async fn a_hand_off_on_an_ended_session_asks_to_sign_in_again() {
+        let mut site = mockito::Server::new_async().await;
+        site.mock("POST", "/api/auth/desktop/hand-off").with_status(401).create_async().await;
+
+        assert_eq!(hand_off(&site.url(), "tok.sig").await, Err(SIGN_IN_AGAIN.into()));
+    }
+
+    #[tokio::test]
+    async fn a_hand_off_token_with_characters_a_url_would_misread_is_refused() {
+        let mut site = mockito::Server::new_async().await;
+        site.mock("POST", "/api/auth/desktop/hand-off").with_body(r#"{"token":"a&calc"}"#).create_async().await;
+
+        assert_eq!(hand_off(&site.url(), "tok.sig").await, Err(UNEXPECTED.into()));
+    }
+
+    #[tokio::test]
+    async fn a_hand_off_the_site_refuses_says_so() {
+        let mut site = mockito::Server::new_async().await;
+        site.mock("POST", "/api/auth/desktop/hand-off").with_status(500).create_async().await;
+
+        assert_eq!(
+            hand_off(&site.url(), "tok.sig").await,
+            Err("Heavensgate couldn't open Your Videos (500 Internal Server Error).".into())
         );
     }
 }

@@ -9,7 +9,7 @@ Push-Location $PSScriptRoot
 try {
   npm run tauri build
   if ($LASTEXITCODE) { throw "The build failed." }
-  # Named after the version in src-tauri/Cargo.toml, e.g. Heavensgate_0.1.0_x64-setup.exe.
+  # Named after the version in src-tauri/Cargo.toml, e.g. keytoheavensgate_0.1.0_x64-setup.exe.
   $installer = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Sort-Object LastWriteTime | Select-Object -Last 1
 } finally {
   Pop-Location

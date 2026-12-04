@@ -1,9 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
 import { type FormEvent, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { signIn } from "@/lib/desktop";
 
 /** The same log-in form as the website. */
 export function SignInForm({ initialError, onSignedIn }: { initialError: string | null; onSignedIn: (username: string) => void }) {
@@ -17,14 +17,10 @@ export function SignInForm({ initialError, onSignedIn }: { initialError: string 
     setPending(true);
     try {
       onSignedIn(
-        await invoke<string>("sign_in", {
-          username: String(form.get("username") ?? ""),
-          password: String(form.get("password") ?? ""),
-          remember,
-        }),
+        await signIn(String(form.get("username") ?? ""), String(form.get("password") ?? ""), remember),
       );
     } catch (e) {
-      setError(String(e));
+      setError((e as Error).message);
       setPending(false);
     }
   }

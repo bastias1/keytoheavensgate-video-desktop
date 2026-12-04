@@ -1,79 +1,31 @@
-import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { currentMonitor, cursorPosition, getCurrentWindow, monitorFromPoint, type Monitor } from "@tauri-apps/api/window";
 import { FileVideo } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Progress } from "@/components/ui/progress";
 import { sendWindowRect, workAreaCorner } from "@/lib/placement";
-import { fileName, summarize, type Status } from "@/lib/queue-summary";
+import { fileName, type Status } from "@/lib/queue-summary";
+import * as desktop from "@/lib/desktop";
+import { createSendQueue } from "@/lib/send-queue";
 import { checkFile, type ByteRanges } from "@/lib/upload-check";
 import { SignInForm } from "./SignInForm";
 import { TITLE_BAR_HEIGHT, TitleBar } from "./TitleBar";
 
-/** `api::SIGN_IN_AGAIN` in Rust: the error for an ended (or missing) session. */
-const SIGN_IN_AGAIN = "Sign in again.";
-
-/**
- * The Send Window: sends the files one at a time, showing only the current one, then copies every Share Link
- * once the list has been quiet for about 1 s, and closes if none failed.
- */
+/** The Send Window: shows the Send Queue, only the file being sent now, and the failures once it ends. */
 export function Send({ files, error }: { files: string[]; error: string | null }) {
-  const [statuses, setStatuses] = useState<(Status | undefined)[]>([]);
-  const [signIn, setSignIn] = useState(false);
-  const [copyError, setCopyError] = useState<string | null>(null);
-  // A ref, not state: StrictMode's second effect run must see it at once.
-  const busy = useRef(false);
-
-  useEffect(() => {
-    const next = files.findIndex((_, i) => !statuses[i]);
-    if (busy.current || signIn || next === -1) return;
-    busy.current = true;
-    let settled = false;
-    const set = (status: Status | undefined) =>
-      setStatuses((prev) => {
-        const copy = [...prev];
-        copy[next] = status;
-        return copy;
-      });
-    const finish = (status: Status | undefined) => {
-      settled = true;
-      busy.current = false;
-      set(status);
-    };
-    // A progress message can arrive after send_video resolves; it mustn't undo the result.
-    sendOne(files[next], (status) => settled || set(status)).then(
-      (link) => finish({ step: "done", link }),
-      (e: unknown) => {
-        if (e === SIGN_IN_AGAIN) {
-          setSignIn(true);
-          // Back to waiting: it's sent again after logging in.
-          return finish(undefined);
-        }
-        // Commands reject with their message string; the checks and the thumbnail throw Errors.
-        finish({ step: "failed", message: e instanceof Error ? e.message : String(e) });
-      },
-    );
-  }, [files, statuses, signIn]);
-
-  const { position, total, failed, current } = summarize(files, statuses);
+  const [queue] = useState(() =>
+    createSendQueue({
+      sendOne,
+      copyShareLinks: desktop.copyShareLinks,
+      filesToSend: desktop.filesToSend,
+      close: () => getCurrentWindow().close(),
+    }),
+  );
+  useEffect(() => queue.setFiles(files), [queue, files]);
+  const { position, total, failed, current, signIn, copyError } = useSyncExternalStore(queue.subscribe, queue.view);
   // No current file: every one is done or failed.
   const finished = !current;
-  useEffect(() => {
-    if (!finished) return;
-    // A new file (another launch) changes `files` and restarts the wait.
-    const timer = setTimeout(async () => {
-      const links = statuses.flatMap((s) => (s?.step === "done" ? [s.link] : []));
-      try {
-        if (links.length > 0) await invoke("copy_share_links", { links });
-        // Stay open if another launch added a file while the links were being copied.
-        const latest = await invoke<string[]>("files_to_send");
-        if (links.length === files.length && latest.length === files.length) await getCurrentWindow().close();
-      } catch (e) {
-        setCopyError(String(e));
-      }
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [finished, files, statuses]);
 
   // On top while sending; once the queue ends it gets out of the way (it stays open only for failures).
   useEffect(() => void getCurrentWindow().setAlwaysOnTop(!finished), [finished]);
@@ -124,7 +76,7 @@ export function Send({ files, error }: { files: string[]; error: string | null }
               {signIn ? (
                 <SignInForm
                   initialError={files.length > 1 ? "Log in to send your Videos." : "Log in to send your Video."}
-                  onSignedIn={() => setSignIn(false)}
+                  onSignedIn={queue.resume}
                 />
               ) : (
                 current && (
@@ -216,29 +168,28 @@ function usePlaceSendWindow(content: RefObject<HTMLElement | null>) {
   }, [content]);
 }
 
-/** Checks one file, uploads it with its thumbnail and returns its Share Link; throws `SIGN_IN_AGAIN` when logged out. */
+/** Checks one file, uploads it with its thumbnail and returns its Share Link; throws `SignInAgain` when logged out. */
 async function sendOne(path: string, show: (status: Status) => void): Promise<string> {
   show({ step: "working", label: "Checking who is logged in…" });
-  if (!(await invoke<string | null>("current_user"))) throw SIGN_IN_AGAIN;
+  if (!(await desktop.currentUser())) throw new desktop.SignInAgain();
   if (!/\.mkv$/i.test(path)) return sendMp4(path, path, show);
 
   show({ step: "working", label: "Converting to MP4…" });
-  const download = new Channel<number>();
-  download.onmessage = (done) =>
-    show(done < 1 ? { step: "working", label: "Downloading FFmpeg (only once)…", progress: done } : { step: "working", label: "Converting to MP4…" });
-  const mp4 = await invoke<string>("remux", { path, progress: download });
+  const mp4 = await desktop.remux(path, (done) =>
+    show(done < 1 ? { step: "working", label: "Downloading FFmpeg (only once)…", progress: done } : { step: "working", label: "Converting to MP4…" }),
+  );
   try {
     // The checks run on the remux, so HEVC inside an .mkv is still refused.
     return await sendMp4(mp4, path, show);
   } finally {
-    await invoke("discard_remux", { path: mp4 });
+    await desktop.discardRemux(mp4);
   }
 }
 
 /** Checks and uploads `mp4`, titled after `original` (the file the User picked). */
 async function sendMp4(mp4: string, original: string, show: (status: Status) => void): Promise<string> {
   show({ step: "working", label: "Checking the Video…" });
-  const size = await invoke<number>("file_size", { path: mp4 });
+  const size = await desktop.fileSize(mp4);
   const url = convertFileSrc(mp4);
   const check = await checkFile(assetRanges(url, size));
   if (!check.ok) throw new Error(check.reason);
@@ -247,17 +198,10 @@ async function sendMp4(mp4: string, original: string, show: (status: Status) => 
   // Cut to 100 UTF-16 units like the site counts, without leaving half an emoji.
   const title = fileName(original).replace(/\.[^.]+$/, "").slice(0, 100).replace(/[\uD800-\uDBFF]$/, "");
   const upload = { title, size, width: check.width, height: check.height, duration: check.duration };
-  const progress = new Channel<number>();
-  progress.onmessage = (sent) =>
-    show(sent < size ? { step: "uploading", sent, size } : { step: "working", label: "Finishing…", progress: 1 });
   show({ step: "uploading", sent: 0, size });
-  return invoke<string>("send_video", {
-    path: mp4,
-    upload,
-    // Plain numbers: a Uint8Array would reach Rust as an object, not a Vec<u8>.
-    thumbnail: Array.from(new Uint8Array(await thumbnail.arrayBuffer())),
-    progress,
-  });
+  return desktop.sendVideo(mp4, upload, thumbnail, (sent) =>
+    show(sent < size ? { step: "uploading", sent, size } : { step: "working", label: "Finishing…", progress: 1 }),
+  );
 }
 
 /** Reads byte ranges of the file through the asset protocol, so a 400 MB Video is never loaded whole. */
