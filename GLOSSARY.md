@@ -2,6 +2,12 @@
 
 The Windows program, named keytoheavensgate, a User installs to send Videos to Heavensgate from the right-click menu. Shared terms (User, Video, Share Link) mean what the site's glossary says.
 
+## Sending
+
+**Picked Files**:
+The files the User picked with Send to keytoheavensgate, in the order they were passed, and the temporary `.mp4` made from each `.mkv`. The app reads and sends only these.
+_Avoid_: queue, allow-list
+
 ## Windows
 
 **Send Window**:

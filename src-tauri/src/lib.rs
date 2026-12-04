@@ -1,10 +1,11 @@
 mod api;
 mod ffmpeg;
+mod picked;
 mod session;
 
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::path::PathBuf;
 
+use picked::Picked;
 use session::Session;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -26,96 +27,60 @@ async fn sign_out(session: State<'_, Session>) -> Result<(), String> {
     Ok(())
 }
 
-/// Every file "Send to Heavensgate" passed, in order: the first launch's argument, then each later launch's.
-/// Append-only, so the window keeps its order whenever it reads the list again.
-#[derive(Default)]
-struct Queue(Mutex<Vec<String>>);
-
-/// Queues a file the right-click menu passed and tells the window.
-fn queue_file(app: &AppHandle, path: String) -> tauri::Result<()> {
-    // The asset protocol's scope is empty in tauri.conf.json: the webview may read only the queued files.
-    app.asset_protocol_scope().allow_file(&path)?;
-    app.state::<Queue>().0.lock().unwrap().push(path);
-    app.emit("files-changed", ())
+/// Adds a file the right-click menu passed to the Picked Files and tells the window.
+fn pick(app: &AppHandle, path: String) -> Result<(), String> {
+    app.state::<Picked>().add(path)?;
+    app.emit("files-changed", ()).map_err(|e| e.to_string())
 }
 
-/// The files to send; empty when opened from the Start menu.
+/// The Picked Files; empty when opened from the Start menu.
 #[tauri::command]
-fn files_to_send(queue: State<'_, Queue>) -> Vec<String> {
-    queue.0.lock().unwrap().clone()
+fn files_to_send(picked: State<'_, Picked>) -> Vec<String> {
+    picked.files()
 }
 
-/// The temporary `.mp4` files remuxed from queued `.mkv` files, until they're discarded.
-#[derive(Default)]
-struct Remuxed(Mutex<Vec<String>>);
-
-/// Remuxes a queued `.mkv` to a temporary `.mp4` and returns its path, downloading FFmpeg first if needed.
+/// Remuxes a picked `.mkv` to a temporary `.mp4` and returns its path, downloading FFmpeg first if needed.
 /// `progress` gets the fraction of FFmpeg downloaded, only when it's downloading.
 #[tauri::command]
-async fn remux(
-    app: AppHandle,
-    queue: State<'_, Queue>,
-    remuxed: State<'_, Remuxed>,
-    path: String,
-    progress: Channel<f64>,
-) -> Result<String, String> {
-    if !queue.0.lock().unwrap().contains(&path) {
-        return Err(format!("{path} wasn't sent from the right-click menu."));
-    }
+async fn remux(app: AppHandle, picked: State<'_, Picked>, path: String, progress: Channel<f64>) -> Result<String, String> {
     let dir = app.path().local_data_dir().map_err(|e| format!("Couldn't find where to keep FFmpeg: {e}"))?;
-    let ffmpeg = ffmpeg::ensure(&dir.join("Heavensgate").join("ffmpeg"), |done| {
-        let _ = progress.send(done);
-    })
-    .await?;
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let output = std::env::temp_dir().join(format!("heavensgate-{nanos}.mp4"));
-    let result = async {
-        ffmpeg::remux(&ffmpeg, Path::new(&path), &output).await?;
-        app.asset_protocol_scope().allow_file(&output).map_err(|e| e.to_string())
-    }
-    .await;
-    if result.is_err() {
-        // FFmpeg may leave a partial file behind.
-        let _ = std::fs::remove_file(&output);
-    }
-    result?;
-    let output = output.to_string_lossy().into_owned();
-    remuxed.0.lock().unwrap().push(output.clone());
-    Ok(output)
+    let input = PathBuf::from(&path);
+    picked
+        .remux(&path, |output| async move {
+            let ffmpeg = ffmpeg::ensure(&dir.join("Heavensgate").join("ffmpeg"), |done| {
+                let _ = progress.send(done);
+            })
+            .await?;
+            ffmpeg::remux(&ffmpeg, &input, &output).await
+        })
+        .await
 }
 
 /// Deletes a temporary `.mp4` from `remux`, whether it was sent or not; other paths are left alone.
 #[tauri::command]
-fn discard_remux(remuxed: State<'_, Remuxed>, path: String) {
-    let mut remuxed = remuxed.0.lock().unwrap();
-    if let Some(i) = remuxed.iter().position(|p| *p == path) {
-        remuxed.remove(i);
-        let _ = std::fs::remove_file(&path);
-    }
+fn discard_remux(picked: State<'_, Picked>, path: String) {
+    picked.discard(&path);
 }
 
-/// A file's size, for the asset-protocol reads and the declared `size`.
+/// A Picked File's size, for the asset-protocol reads and the declared `size`.
 #[tauri::command]
-fn file_size(path: String) -> Result<u64, String> {
+fn file_size(picked: State<'_, Picked>, path: String) -> Result<u64, String> {
+    picked.check(&path)?;
     Ok(std::fs::metadata(&path).map_err(|e| format!("Couldn't read {path}: {e}"))?.len())
 }
 
-/// Uploads a queued file (start, PUT with progress, thumbnail PUT, confirm) and returns its Share Link.
+/// Uploads a Picked File (start, PUT with progress, thumbnail PUT, confirm) and returns its Share Link.
 /// An ended session fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
 #[tauri::command]
 async fn send_video(
     session: State<'_, Session>,
-    queue: State<'_, Queue>,
-    remuxed: State<'_, Remuxed>,
+    picked: State<'_, Picked>,
     path: String,
     upload: api::Upload,
     thumbnail: Vec<u8>,
     progress: Channel<u64>,
 ) -> Result<String, String> {
-    // Only files the right-click menu passed (or their remuxes), whatever the webview asks for.
-    if !queue.0.lock().unwrap().contains(&path) && !remuxed.0.lock().unwrap().contains(&path) {
-        return Err(format!("{path} wasn't sent from the right-click menu."));
-    }
+    picked.check(&path)?;
     let path = PathBuf::from(path);
     session
         .with_token(|token| async move {
@@ -167,8 +132,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(path) = argv.into_iter().nth(1) {
                 // Not brought to the front: the Send Window already stays on top, and the User keeps working.
-                if let Err(e) = queue_file(app, path) {
-                    eprintln!("couldn't queue a file: {e}");
+                if let Err(e) = pick(app, path) {
+                    eprintln!("couldn't pick a file: {e}");
                 }
             } else if let Some(window) = app.get_webview_window("main") {
                 // Opened again from the Start menu: bring the open window back.
@@ -179,12 +144,13 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
         .manage(Session::new(api::SITE_URL, Box::new(session::CredentialManager)))
-        .manage(Queue::default())
-        .manage(Remuxed::default())
         .setup(|app| {
+            // The asset protocol's scope is empty in tauri.conf.json: the webview may read only the Picked Files.
+            let handle = app.handle().clone();
+            app.manage(Picked::new(move |path| handle.asset_protocol_scope().allow_file(path).map_err(|e| e.to_string())));
             // args_os: args() panics on a path that isn't valid Unicode.
             if let Some(path) = std::env::args_os().nth(1) {
-                queue_file(app.handle(), path.to_string_lossy().into_owned())?;
+                pick(app.handle(), path.to_string_lossy().into_owned())?;
             }
             Ok(())
         })
@@ -205,9 +171,7 @@ pub fn run() {
         .run(|app, event| {
             // Closing the window mid-send skips the front end's discard_remux, so delete what's left here.
             if let tauri::RunEvent::Exit = event {
-                for path in app.state::<Remuxed>().0.lock().unwrap().drain(..) {
-                    let _ = std::fs::remove_file(path);
-                }
+                app.state::<Picked>().drain();
             }
         });
 }
