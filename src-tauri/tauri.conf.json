@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Heavensgate",
+  "productName": "keytoheavensgate",
   "identifier": "me.keytoheavensgate.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -11,7 +11,7 @@
   "app": {
     "windows": [
       {
-        "title": "Heavensgate",
+        "title": "keytoheavensgate",
         "width": 440,
         "height": 600,
         "resizable": false,

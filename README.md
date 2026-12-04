@@ -1,6 +1,6 @@
 # Heavensgate Desktop App
 
-The Windows app that adds **Send to Heavensgate** to the right-click menu. Its vocabulary, decisions and spec are in the site's repository, [bastias1/keytoheavensgate-videos](https://github.com/bastias1/keytoheavensgate-videos): `GLOSSARY.md`, `docs/adr/0003-desktop-app-checks-and-remuxes-on-the-users-pc.md` and `.scratch/desktop-app/`.
+The Windows app, named keytoheavensgate, that adds **Send to keytoheavensgate** to the right-click menu. Its vocabulary, decisions and spec are in the site's repository, [bastias1/keytoheavensgate-videos](https://github.com/bastias1/keytoheavensgate-videos): `GLOSSARY.md`, `docs/adr/0003-desktop-app-checks-and-remuxes-on-the-users-pc.md` and `.scratch/desktop-app/`.
 
 It shares no code with the site: `src/globals.css`, `src/lib/upload-check.ts` and the thumbnail code are copies, and drift is accepted. It talks to the site through the upload API, which refuses app versions below the site's `MIN_DESKTOP_APP_VERSION`, and through the log-in API: signing in, and the hand-off that opens Your Videos in the browser already signed in (the site's ADR 0005).
 
