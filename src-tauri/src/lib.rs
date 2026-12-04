@@ -188,9 +188,9 @@ async fn open_your_videos(unremembered: State<'_, UnrememberedToken>) -> Result<
     if matches!(&handed, Err(e) if e == api::SIGN_IN_AGAIN) {
         forget_token(&unremembered);
     }
-    let url = format!("{}/api/auth/desktop/open?token={}", api::SITE_URL, handed?);
-    // Explorer hands a URL to the default browser; hand_off allows only letters and digits in the token.
-    std::process::Command::new("explorer").arg(&url).spawn().map_err(|e| format!("Couldn't open your browser: {e}"))?;
+    let link = handed?;
+    // Explorer hands a URL to the default browser; hand_off allows only letters and digits in its token.
+    std::process::Command::new("explorer").arg(&link).spawn().map_err(|e| format!("Couldn't open your browser: {e}"))?;
     Ok(())
 }
 

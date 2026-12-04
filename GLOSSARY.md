@@ -9,5 +9,5 @@ The small window "Send to Heavensgate" opens: it sends the picked files one at a
 _Avoid_: Upload menu, uploader, progress window
 
 **Account Window**:
-The window the Start menu opens: it shows who is logged in, or the log-in form.
+The window the Start menu opens: it shows who is logged in, with a way to Your Videos, or the log-in form.
 _Avoid_: Main window, settings, launcher

@@ -9,6 +9,7 @@
   --color-foreground: var(--foreground);
   --font-sans: ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   --font-heading: var(--font-sans);
+  --font-gate: "Gate Script";
   --color-ring: var(--ring);
   --color-input: var(--input);
   --color-border: var(--border);
@@ -535,14 +536,11 @@
   }
 }
 
-/* Gate Script, copied from the brand folder by scripts/sync-brand.mjs: only the Account Window title's typing uses it. */
+/* The Title's handwriting, copied from the Front Page. */
 @font-face {
   font-family: "Gate Script";
   src: url("/fonts/gate-script.woff2") format("woff2");
   font-display: block;
-}
-@utility font-gate {
-  font-family: "Gate Script";
 }
 @keyframes caret {
   50% {

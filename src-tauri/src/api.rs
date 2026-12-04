@@ -203,7 +203,7 @@ struct HandOff {
     token: String,
 }
 
-/// A token, single-use and good for a minute, that signs a browser in as this session's User (the site's ADR 0005).
+/// The link that signs a browser in as this session's User: its token works once, within a minute (the site's ADR 0005).
 pub async fn hand_off(site: &str, token: &str) -> Result<String, String> {
     let res = send(site, client().post(format!("{site}/api/auth/desktop/hand-off")).bearer_auth(token)).await?;
     match res.status() {
@@ -216,7 +216,7 @@ pub async fn hand_off(site: &str, token: &str) -> Result<String, String> {
     if handed.token.is_empty() || !handed.token.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(UNEXPECTED.into());
     }
-    Ok(handed.token)
+    Ok(format!("{site}/api/auth/desktop/open?token={}", handed.token))
 }
 
 #[cfg(test)]
@@ -428,10 +428,10 @@ mod tests {
             .create_async()
             .await;
 
-        let token = hand_off(&site.url(), "tok.sig").await;
+        let link = hand_off(&site.url(), "tok.sig").await;
 
         mock.assert_async().await;
-        assert_eq!(token, Ok("once".into()));
+        assert_eq!(link, Ok(format!("{}/api/auth/desktop/open?token=once", site.url())));
     }
 
     #[tokio::test]
