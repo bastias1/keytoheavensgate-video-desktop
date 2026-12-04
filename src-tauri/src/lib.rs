@@ -69,6 +69,12 @@ fn file_size(picked: State<'_, Picked>, path: String) -> Result<u64, String> {
     Ok(std::fs::metadata(&path).map_err(|e| format!("Couldn't read {path}: {e}"))?.len())
 }
 
+/// The site's Upload Limits, asked for before checking each Video.
+#[tauri::command]
+async fn upload_limits() -> Result<api::Limits, String> {
+    api::limits(api::SITE_URL).await
+}
+
 /// Uploads a Picked File (start, PUT with progress, thumbnail PUT, confirm) and returns its Share Link.
 /// An ended session fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
 #[tauri::command]
@@ -160,6 +166,7 @@ pub fn run() {
             sign_out,
             files_to_send,
             file_size,
+            upload_limits,
             remux,
             discard_remux,
             send_video,

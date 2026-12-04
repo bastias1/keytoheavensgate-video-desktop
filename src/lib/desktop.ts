@@ -1,6 +1,7 @@
 // The app's Rust commands (`generate_handler!` in src-tauri/src/lib.rs), typed. Each rejects with an Error:
 // `SignInAgain` when the session ended (or there is none), otherwise one carrying the command's message.
 import { Channel, invoke, type InvokeArgs } from "@tauri-apps/api/core";
+import type { UploadLimits } from "@/lib/upload-check";
 
 /** The session ended, or no one is logged in: show the log-in form. */
 export class SignInAgain extends Error {
@@ -38,6 +39,9 @@ export const signOut = () => call<void>("sign_out");
 export const filesToSend = () => call<string[]>("files_to_send");
 
 export const fileSize = (path: string) => call<number>("file_size", { path });
+
+/** The site's Upload Limits; needs no session. */
+export const uploadLimits = () => call<UploadLimits>("upload_limits");
 
 /** Remuxes a picked `.mkv` to a temporary `.mp4` and returns its path; `onDownload` gets FFmpeg's downloaded fraction. */
 export function remux(path: string, onDownload: (done: number) => void) {
