@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Send } from "./Send";
 import { SignInForm } from "./SignInForm";
+import { Title } from "./Title";
 import { TitleBar } from "./TitleBar";
 
 /** "Send to Heavensgate" opens the app with files to send; the Start menu opens it without any. */
@@ -36,7 +37,7 @@ export default function App() {
       <TitleBar />
       <main className="flex flex-1 items-center justify-center px-6 pb-10">
         <div className="w-full max-w-sm">
-          <h1 className="mb-8 text-center text-5xl font-extralight tracking-tight">Heavensgate</h1>
+          <Title />
           {error && (
             <p role="alert" className="text-center text-sm text-destructive">
               {error}

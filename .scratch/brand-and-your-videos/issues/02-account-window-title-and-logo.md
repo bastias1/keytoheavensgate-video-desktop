@@ -4,9 +4,13 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] A pure title-timing function returns how many letters show and which are still Gate Script; Vitest tests cover typing, the reveal and the end
-- [ ] Gate Script loads from `/fonts/gate-script.woff2`
-- [ ] Logo above the title, in both states
+- [x] A pure title-timing function returns how many letters show and which are still Gate Script; Vitest tests cover typing, the reveal and the end
+- [x] Gate Script loads from `/fonts/gate-script.woff2`
+- [x] Logo above the title, in both states
 - [ ] Manual: open the Account Window and watch it play once; check it with reduced motion on
+
+## Comments
+
+**2026-12-04 (Claude):** Built. `titleAt` in `src/lib/title.ts` is the Front Page timing with the delete and pause dropped (3 Vitest tests). The heading is `text-4xl` (was `text-5xl` for the shorter "Heavensgate") so it fits the 440 px window. Seen in a browser at 440×600 with the Tauri calls faked: Gate Script typing, the reveal, then the readable word with no caret, logged in and logged out. Gate Script symbols are wider than the letters, so the word is a little wider mid-reveal and stays centred. Not seen: the real window, and reduced motion.

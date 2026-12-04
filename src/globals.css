@@ -534,3 +534,18 @@
     opacity: 0;
   }
 }
+
+/* Gate Script, copied from the brand folder by scripts/sync-brand.mjs: only the Account Window title's typing uses it. */
+@font-face {
+  font-family: "Gate Script";
+  src: url("/fonts/gate-script.woff2") format("woff2");
+  font-display: block;
+}
+@utility font-gate {
+  font-family: "Gate Script";
+}
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
+}
