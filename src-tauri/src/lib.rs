@@ -1,73 +1,28 @@
 mod api;
 mod ffmpeg;
+mod session;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use keyring::Entry;
+use session::Session;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_notification::NotificationExt;
 
-/// The session token when "Remember me" was left unchecked: it lives only until the app closes.
-#[derive(Default)]
-struct UnrememberedToken(Mutex<Option<String>>);
-
-/// The remembered session token in Windows Credential Manager. Only the token is stored, never the password.
-fn stored_token() -> Entry {
-    Entry::new("Heavensgate", "session").expect("a fixed service and user name are valid")
-}
-
-/// Forgets the session token, remembered or not.
-fn forget_token(unremembered: &UnrememberedToken) {
-    // No stored entry is fine: there was nothing to forget.
-    let _ = stored_token().delete_credential();
-    *unremembered.0.lock().unwrap() = None;
-}
-
-fn current_token(unremembered: &UnrememberedToken) -> Option<String> {
-    let in_memory = unremembered.0.lock().unwrap().clone();
-    in_memory.or_else(|| stored_token().get_password().ok())
+#[tauri::command]
+async fn sign_in(session: State<'_, Session>, username: String, password: String, remember: bool) -> Result<String, String> {
+    session.sign_in(&username, &password, remember).await
 }
 
 #[tauri::command]
-async fn sign_in(
-    unremembered: State<'_, UnrememberedToken>,
-    username: String,
-    password: String,
-    remember: bool,
-) -> Result<String, String> {
-    let (token, username) = api::sign_in(api::SITE_URL, &username, &password, remember).await?;
-    if remember {
-        stored_token()
-            .set_password(&token)
-            .map_err(|e| format!("Couldn't save your sign-in to Windows Credential Manager: {e}"))?;
-    } else {
-        forget_token(&unremembered);
-        *unremembered.0.lock().unwrap() = Some(token);
-    }
-    Ok(username)
-}
-
-/// Who is signed in, checked with the site; a session that ended there is forgotten here too.
-#[tauri::command]
-async fn current_user(unremembered: State<'_, UnrememberedToken>) -> Result<Option<String>, String> {
-    let Some(token) = current_token(&unremembered) else { return Ok(None) };
-    let username = api::username(api::SITE_URL, &token).await?;
-    if username.is_none() {
-        forget_token(&unremembered);
-    }
-    Ok(username)
+async fn current_user(session: State<'_, Session>) -> Result<Option<String>, String> {
+    session.user().await
 }
 
 #[tauri::command]
-async fn sign_out(unremembered: State<'_, UnrememberedToken>) -> Result<(), String> {
-    let token = current_token(&unremembered);
-    // Forget locally first, so a site that can't be reached still leaves the app signed out.
-    forget_token(&unremembered);
-    if let Some(token) = token {
-        let _ = api::sign_out(api::SITE_URL, &token).await;
-    }
+async fn sign_out(session: State<'_, Session>) -> Result<(), String> {
+    session.sign_out().await;
     Ok(())
 }
 
@@ -146,10 +101,10 @@ fn file_size(path: String) -> Result<u64, String> {
 }
 
 /// Uploads a queued file (start, PUT with progress, thumbnail PUT, confirm) and returns its Share Link.
-/// An ended session forgets the token and fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
+/// An ended session fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
 #[tauri::command]
 async fn send_video(
-    unremembered: State<'_, UnrememberedToken>,
+    session: State<'_, Session>,
     queue: State<'_, Queue>,
     remuxed: State<'_, Remuxed>,
     path: String,
@@ -162,33 +117,24 @@ async fn send_video(
         return Err(format!("{path} wasn't sent from the right-click menu."));
     }
     let path = PathBuf::from(path);
-    let token = current_token(&unremembered).ok_or(api::SIGN_IN_AGAIN)?;
-    let link = async {
-        let started = api::start(api::SITE_URL, &token, &upload).await?;
-        api::put_file(&started.file_url, &path, move |bytes| {
-            let _ = progress.send(bytes);
+    session
+        .with_token(|token| async move {
+            let started = api::start(api::SITE_URL, &token, &upload).await?;
+            api::put_file(&started.file_url, &path, move |bytes| {
+                let _ = progress.send(bytes);
+            })
+            .await?;
+            api::put_bytes(&started.thumbnail_url, thumbnail, "image/jpeg").await?;
+            api::confirm(api::SITE_URL, &token, &started.id, &upload).await
         })
-        .await?;
-        api::put_bytes(&started.thumbnail_url, thumbnail, "image/jpeg").await?;
-        api::confirm(api::SITE_URL, &token, &started.id, &upload).await
-    }
-    .await;
-    if matches!(&link, Err(e) if e == api::SIGN_IN_AGAIN) {
-        forget_token(&unremembered);
-    }
-    link
+        .await
 }
 
 /// Opens Your Videos in the default browser, signed in as this app's User.
-/// An ended session forgets the token and fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
+/// An ended session fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
 #[tauri::command]
-async fn open_your_videos(unremembered: State<'_, UnrememberedToken>) -> Result<(), String> {
-    let token = current_token(&unremembered).ok_or(api::SIGN_IN_AGAIN)?;
-    let handed = api::hand_off(api::SITE_URL, &token).await;
-    if matches!(&handed, Err(e) if e == api::SIGN_IN_AGAIN) {
-        forget_token(&unremembered);
-    }
-    let link = handed?;
+async fn open_your_videos(session: State<'_, Session>) -> Result<(), String> {
+    let link = session.with_token(|token| async move { api::hand_off(api::SITE_URL, &token).await }).await?;
     // Windows' URL handler opens it in the default browser (Explorer opens Documents for a URL with a query string).
     // hand_off allows only URL-safe characters in its token.
     std::process::Command::new("rundll32")
@@ -232,7 +178,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
-        .manage(UnrememberedToken::default())
+        .manage(Session::new(api::SITE_URL, Box::new(session::CredentialManager)))
         .manage(Queue::default())
         .manage(Remuxed::default())
         .setup(|app| {

@@ -2,78 +2,29 @@ import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { currentMonitor, cursorPosition, getCurrentWindow, monitorFromPoint, type Monitor } from "@tauri-apps/api/window";
 import { FileVideo } from "lucide-react";
-import { type RefObject, useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Progress } from "@/components/ui/progress";
 import { sendWindowRect, workAreaCorner } from "@/lib/placement";
-import { fileName, summarize, type Status } from "@/lib/queue-summary";
+import { fileName, type Status } from "@/lib/queue-summary";
+import { createSendQueue, SIGN_IN_AGAIN } from "@/lib/send-queue";
 import { checkFile, type ByteRanges } from "@/lib/upload-check";
 import { SignInForm } from "./SignInForm";
 import { TITLE_BAR_HEIGHT, TitleBar } from "./TitleBar";
 
-/** `api::SIGN_IN_AGAIN` in Rust: the error for an ended (or missing) session. */
-export const SIGN_IN_AGAIN = "Sign in again.";
-
-/**
- * The Send Window: sends the files one at a time, showing only the current one, then copies every Share Link
- * once the list has been quiet for about 1 s, and closes if none failed.
- */
+/** The Send Window: shows the Send Queue, only the file being sent now, and the failures once it ends. */
 export function Send({ files, error }: { files: string[]; error: string | null }) {
-  const [statuses, setStatuses] = useState<(Status | undefined)[]>([]);
-  const [signIn, setSignIn] = useState(false);
-  const [copyError, setCopyError] = useState<string | null>(null);
-  // A ref, not state: StrictMode's second effect run must see it at once.
-  const busy = useRef(false);
-
-  useEffect(() => {
-    const next = files.findIndex((_, i) => !statuses[i]);
-    if (busy.current || signIn || next === -1) return;
-    busy.current = true;
-    let settled = false;
-    const set = (status: Status | undefined) =>
-      setStatuses((prev) => {
-        const copy = [...prev];
-        copy[next] = status;
-        return copy;
-      });
-    const finish = (status: Status | undefined) => {
-      settled = true;
-      busy.current = false;
-      set(status);
-    };
-    // A progress message can arrive after send_video resolves; it mustn't undo the result.
-    sendOne(files[next], (status) => settled || set(status)).then(
-      (link) => finish({ step: "done", link }),
-      (e: unknown) => {
-        if (e === SIGN_IN_AGAIN) {
-          setSignIn(true);
-          // Back to waiting: it's sent again after logging in.
-          return finish(undefined);
-        }
-        // Commands reject with their message string; the checks and the thumbnail throw Errors.
-        finish({ step: "failed", message: e instanceof Error ? e.message : String(e) });
-      },
-    );
-  }, [files, statuses, signIn]);
-
-  const { position, total, failed, current } = summarize(files, statuses);
+  const [queue] = useState(() =>
+    createSendQueue({
+      sendOne,
+      copyShareLinks: (links) => invoke("copy_share_links", { links }),
+      filesToSend: () => invoke<string[]>("files_to_send"),
+      close: () => getCurrentWindow().close(),
+    }),
+  );
+  useEffect(() => queue.setFiles(files), [queue, files]);
+  const { position, total, failed, current, signIn, copyError } = useSyncExternalStore(queue.subscribe, queue.view);
   // No current file: every one is done or failed.
   const finished = !current;
-  useEffect(() => {
-    if (!finished) return;
-    // A new file (another launch) changes `files` and restarts the wait.
-    const timer = setTimeout(async () => {
-      const links = statuses.flatMap((s) => (s?.step === "done" ? [s.link] : []));
-      try {
-        if (links.length > 0) await invoke("copy_share_links", { links });
-        // Stay open if another launch added a file while the links were being copied.
-        const latest = await invoke<string[]>("files_to_send");
-        if (links.length === files.length && latest.length === files.length) await getCurrentWindow().close();
-      } catch (e) {
-        setCopyError(String(e));
-      }
-    }, 1000);
-    return () => clearTimeout(timer);
-  }, [finished, files, statuses]);
 
   // On top while sending; once the queue ends it gets out of the way (it stays open only for failures).
   useEffect(() => void getCurrentWindow().setAlwaysOnTop(!finished), [finished]);
@@ -124,7 +75,7 @@ export function Send({ files, error }: { files: string[]; error: string | null }
               {signIn ? (
                 <SignInForm
                   initialError={files.length > 1 ? "Log in to send your Videos." : "Log in to send your Video."}
-                  onSignedIn={() => setSignIn(false)}
+                  onSignedIn={queue.resume}
                 />
               ) : (
                 current && (
