@@ -1,5 +1,4 @@
 import { getVersion } from "@tauri-apps/api/app";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -18,18 +17,7 @@ export default function App() {
   // The label is optional: without a version it just doesn't show, so a failure isn't an error to surface.
   useEffect(() => void getVersion().then(setVersion, () => {}), []);
 
-  useEffect(() => {
-    // Later launches add files while this window is open; the list is append-only, so re-reading it is safe.
-    const load = () =>
-      desktop
-        .filesToSend()
-        .then(setFiles)
-        .catch((e: Error) => setError(e.message));
-    // Read only once listening, so a file forwarded in between isn't missed.
-    const unlisten = listen("files-changed", load);
-    unlisten.then(load, (e: unknown) => setError(String(e)));
-    return () => void unlisten.then((stop) => stop());
-  }, []);
+  useEffect(() => desktop.watchPickedFiles(setFiles, setError), []);
 
   const sending = files !== undefined && files.length > 0;
   // The window starts hidden so it never flashes before it's in place; the Send Window shows itself once placed.
@@ -37,6 +25,8 @@ export default function App() {
     if (!sending && (files || error)) void getCurrentWindow().show();
   }, [sending, files, error]);
 
+  // Wait until the initial Picked Files arrive so launching the Send Window never mounts the Account Window first.
+  if (files === undefined && !error) return null;
   if (sending) return <Send files={files} error={error} />;
   return (
     <div className="relative flex h-screen flex-col">

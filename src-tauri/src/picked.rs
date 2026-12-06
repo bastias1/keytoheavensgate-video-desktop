@@ -14,6 +14,8 @@ pub struct Picked {
     files: Mutex<Vec<String>>,
     /// Until they're discarded.
     remuxes: Mutex<Vec<String>>,
+    /// Discarded remuxes whose deletion failed (e.g. Windows still holding a handle), retried on exit.
+    leftovers: Mutex<Vec<String>>,
 }
 
 fn not_picked(path: &str) -> String {
@@ -22,14 +24,15 @@ fn not_picked(path: &str) -> String {
 
 impl Picked {
     pub fn new(allow: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static) -> Self {
-        Self { allow: Box::new(allow), files: Mutex::default(), remuxes: Mutex::default() }
+        Self { allow: Box::new(allow), files: Mutex::default(), remuxes: Mutex::default(), leftovers: Mutex::default() }
     }
 
-    /// Records a file the right-click menu passed, and lets the webview read it.
-    pub fn add(&self, path: String) -> Result<(), String> {
+    /// Records a file the right-click menu passed, lets the webview read it, and returns the updated Picked Files.
+    pub fn add(&self, path: String) -> Result<Vec<String>, String> {
         (self.allow)(Path::new(&path))?;
-        self.files.lock().unwrap().push(path);
-        Ok(())
+        let mut files = self.files.lock().unwrap();
+        files.push(path);
+        Ok(files.clone())
     }
 
     pub fn files(&self) -> Vec<String> {
@@ -66,17 +69,27 @@ impl Picked {
     }
 
     /// Deletes a remux, whether it was sent or not; other paths, the Picked Files among them, are left alone.
+    /// If deletion fails (e.g. a handle is still closing on Windows), the path is kept for `drain` on exit.
     pub fn discard(&self, path: &str) {
-        let mut remuxes = self.remuxes.lock().unwrap();
-        if let Some(i) = remuxes.iter().position(|p| p == path) {
-            remuxes.remove(i);
-            let _ = std::fs::remove_file(path);
+        let removed = {
+            let mut remuxes = self.remuxes.lock().unwrap();
+            remuxes.iter().position(|p| p == path).map(|i| remuxes.remove(i))
+        };
+        if let Some(removed) = removed {
+            if let Err(e) = std::fs::remove_file(&removed) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    self.leftovers.lock().unwrap().push(removed);
+                }
+            }
         }
     }
 
-    /// Deletes every remux left, for when the app exits mid-send.
+    /// Deletes every remux left, including any earlier `discard` that couldn't delete its file yet.
     pub fn drain(&self) {
         for path in self.remuxes.lock().unwrap().drain(..) {
+            let _ = std::fs::remove_file(path);
+        }
+        for path in self.leftovers.lock().unwrap().drain(..) {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -191,6 +204,30 @@ mod tests {
 
         assert!(!Path::new(&first).exists() && !Path::new(&second).exists());
         assert!(Path::new(&mkv).exists());
+        std::fs::remove_file(mkv).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_remux_held_open_during_discard_stops_passing_check_and_is_deleted_on_drain() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (picked, _) = picked();
+        let mkv = clip("heavensgate-picked-test-f.mkv");
+        picked.add(mkv.clone()).unwrap();
+        let mp4 = picked.remux(&mkv, write).await.unwrap();
+
+        // Hold the file open with no sharing so Windows refuses remove_file during discard.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&mp4).unwrap();
+        picked.discard(&mp4);
+
+        assert!(picked.check(&mp4).is_err());
+        assert!(Path::new(&mp4).exists());
+
+        drop(lock);
+        picked.drain();
+
+        assert!(!Path::new(&mp4).exists());
         std::fs::remove_file(mkv).unwrap();
     }
 }

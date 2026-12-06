@@ -5,6 +5,7 @@ mod session;
 
 use std::path::PathBuf;
 
+use api::{ApiError, Site};
 use picked::Picked;
 use session::Session;
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
@@ -27,10 +28,10 @@ async fn sign_out(session: State<'_, Session>) -> Result<(), String> {
     Ok(())
 }
 
-/// Adds a file the right-click menu passed to the Picked Files and tells the window.
+/// Adds a file the right-click menu passed to the Picked Files and sends the updated list to the window.
 fn pick(app: &AppHandle, path: String) -> Result<(), String> {
-    app.state::<Picked>().add(path)?;
-    app.emit("files-changed", ()).map_err(|e| e.to_string())
+    let files = app.state::<Picked>().add(path)?;
+    app.emit("files-changed", files).map_err(|e| e.to_string())
 }
 
 /// The Picked Files; empty when opened from the Start menu.
@@ -71,8 +72,8 @@ fn file_size(picked: State<'_, Picked>, path: String) -> Result<u64, String> {
 
 /// The site's Upload Limits, asked for before checking each Video.
 #[tauri::command]
-async fn upload_limits() -> Result<api::Limits, String> {
-    api::limits(api::SITE_URL).await
+async fn upload_limits(site: State<'_, Site>) -> Result<api::Limits, String> {
+    site.limits().await
 }
 
 /// Uploads a Picked File (start, PUT with progress, thumbnail PUT, confirm) and returns its Share Link.
@@ -81,6 +82,7 @@ async fn upload_limits() -> Result<api::Limits, String> {
 async fn send_video(
     session: State<'_, Session>,
     picked: State<'_, Picked>,
+    site: State<'_, Site>,
     path: String,
     upload: api::Upload,
     thumbnail: Vec<u8>,
@@ -88,24 +90,27 @@ async fn send_video(
 ) -> Result<String, String> {
     picked.check(&path)?;
     let path = PathBuf::from(path);
+    let site = site.inner().clone();
     session
         .with_token(|token| async move {
-            let started = api::start(api::SITE_URL, &token, &upload).await?;
-            api::put_file(&started.file_url, &path, move |bytes| {
+            site.upload_video(&token, &path, &upload, thumbnail, move |bytes| {
                 let _ = progress.send(bytes);
             })
-            .await?;
-            api::put_bytes(&started.thumbnail_url, thumbnail, "image/jpeg").await?;
-            api::confirm(api::SITE_URL, &token, &started.id, &upload).await
+            .await
         })
         .await
+        .map_err(ApiError::into_message)
 }
 
 /// Opens Your Videos in the default browser, signed in as this app's User.
 /// An ended session fails with `api::SIGN_IN_AGAIN`, so the window can ask to log in again.
 #[tauri::command]
-async fn open_your_videos(session: State<'_, Session>) -> Result<(), String> {
-    let link = session.with_token(|token| async move { api::hand_off(api::SITE_URL, &token).await }).await?;
+async fn open_your_videos(session: State<'_, Session>, site: State<'_, Site>) -> Result<(), String> {
+    let site = site.inner().clone();
+    let link = session
+        .with_token(|token| async move { site.hand_off(&token).await })
+        .await
+        .map_err(ApiError::into_message)?;
     // Windows' URL handler opens it in the default browser (Explorer opens Documents for a URL with a query string).
     // hand_off allows only URL-safe characters in its token.
     std::process::Command::new("rundll32")
@@ -149,8 +154,10 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
-        .manage(Session::new(api::SITE_URL, Box::new(session::CredentialManager)))
         .setup(|app| {
+            let site = Site::new(api::SITE_URL);
+            app.manage(site.clone());
+            app.manage(Session::new(site, Box::new(session::CredentialManager)));
             // The asset protocol's scope is empty in tauri.conf.json: the webview may read only the Picked Files.
             let handle = app.handle().clone();
             app.manage(Picked::new(move |path| handle.asset_protocol_scope().allow_file(path).map_err(|e| e.to_string())));
