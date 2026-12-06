@@ -1,7 +1,8 @@
 // The app's Rust commands (`generate_handler!` in src-tauri/src/lib.rs), typed. Each rejects with an Error:
 // `SignInAgain` when the session ended (or there is none), otherwise one carrying the command's message.
-import { Channel, invoke, type InvokeArgs } from "@tauri-apps/api/core";
-import type { UploadLimits } from "@/lib/upload-check";
+import { Channel, convertFileSrc, invoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { ByteRanges, UploadLimits } from "@/lib/upload-check";
 
 /** The session ended, or no one is logged in: show the log-in form. */
 export class SignInAgain extends Error {
@@ -38,7 +39,62 @@ export const signOut = () => call<void>("sign_out");
 /** The Picked Files, in order; empty when opened from the Start menu. */
 export const filesToSend = () => call<string[]>("files_to_send");
 
+/**
+ * Watches the Picked Files from startup onwards, ignoring stale shorter snapshots so out-of-order reads
+ * can never shrink the list. Returns a stop function.
+ */
+export function watchPickedFiles(onFiles: (files: string[]) => void, onError: (message: string) => void): () => void {
+  let stopped = false;
+  let seen: number | undefined;
+  const deliver = (next: string[]) => {
+    if (stopped) return;
+    if (seen !== undefined && next.length <= seen) return;
+    seen = next.length;
+    onFiles(next);
+  };
+  // Read only once listening, so a file forwarded in between isn't missed.
+  const unlisten = listen<string[]>("files-changed", (event) => deliver(event.payload));
+  unlisten.then(
+    () =>
+      filesToSend().then(deliver, (e: unknown) => {
+        if (!stopped) onError(e instanceof Error ? e.message : String(e));
+      }),
+    (e: unknown) => {
+      if (!stopped) onError(e instanceof Error ? e.message : String(e));
+    },
+  );
+  return () => {
+    stopped = true;
+    void unlisten.then((stop) => stop(), () => {});
+  };
+}
+
 export const fileSize = (path: string) => call<number>("file_size", { path });
+
+/** Reads byte ranges of a Picked File through the asset protocol, so a large Video is never loaded whole. */
+export function readRanges(path: string, size: number): ByteRanges {
+  const url = convertFileSrc(path);
+  return {
+    size,
+    slice: (start, end) => ({
+      arrayBuffer: async () => {
+        // The asset protocol sends at most 1000 KiB per range, so keep asking until the slice is full.
+        const bytes = new Uint8Array(Math.max(0, end - start));
+        for (let filled = 0; filled < bytes.length; ) {
+          const res = await fetch(url, { headers: { Range: `bytes=${start + filled}-${end - 1}` } });
+          // Only a 206 is a range; a 200 would be the whole file.
+          if (res.status !== 206) throw new Error(`Couldn't read the Video (HTTP ${res.status}).`);
+          const part = new Uint8Array(await res.arrayBuffer());
+          if (part.length === 0) throw new Error("Couldn't read the Video.");
+          const take = Math.min(part.length, bytes.length - filled);
+          bytes.set(take < part.length ? part.subarray(0, take) : part, filled);
+          filled += take;
+        }
+        return bytes.buffer;
+      },
+    }),
+  };
+}
 
 /** The site's Upload Limits; needs no session. */
 export const uploadLimits = () => call<UploadLimits>("upload_limits");

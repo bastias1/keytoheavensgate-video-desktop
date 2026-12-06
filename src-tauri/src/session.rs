@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::sync::Mutex;
 
-use crate::api::{self, SIGN_IN_AGAIN};
+use crate::api::{ApiError, Site};
 
 /// Where a remembered token is kept.
 pub trait Store: Send + Sync {
@@ -36,15 +36,15 @@ impl Store for CredentialManager {
 }
 
 pub struct Session {
-    site: String,
+    site: Site,
     remembered: Box<dyn Store>,
     /// The token when "Remember me" was left unchecked: it lives only until the app closes.
     unremembered: Mutex<Option<String>>,
 }
 
 impl Session {
-    pub fn new(site: &str, remembered: Box<dyn Store>) -> Self {
-        Self { site: site.into(), remembered, unremembered: Mutex::default() }
+    pub fn new(site: Site, remembered: Box<dyn Store>) -> Self {
+        Self { site, remembered, unremembered: Mutex::default() }
     }
 
     fn token(&self) -> Option<String> {
@@ -59,7 +59,7 @@ impl Session {
 
     /// Signs in and returns the username; the token is remembered only if `remember`.
     pub async fn sign_in(&self, username: &str, password: &str, remember: bool) -> Result<String, String> {
-        let (token, username) = api::sign_in(&self.site, username, password, remember).await?;
+        let (token, username) = self.site.sign_in(username, password, remember).await?;
         self.forget();
         if remember {
             self.remembered.set(&token)?;
@@ -72,7 +72,7 @@ impl Session {
     /// Who is signed in, checked with the site.
     pub async fn user(&self) -> Result<Option<String>, String> {
         let Some(token) = self.token() else { return Ok(None) };
-        let username = api::username(&self.site, &token).await?;
+        let username = self.site.username(&token).await?;
         if username.is_none() {
             self.forget();
         }
@@ -84,16 +84,16 @@ impl Session {
         let token = self.token();
         self.forget();
         if let Some(token) = token {
-            let _ = api::sign_out(&self.site, &token).await;
+            let _ = self.site.sign_out(&token).await;
         }
     }
 
-    /// Runs `call` with the token. No token, or a call that fails with `SIGN_IN_AGAIN` (and forgets it), fails with
-    /// `SIGN_IN_AGAIN`, so the window can ask to log in again.
-    pub async fn with_token<T, F: Future<Output = Result<T, String>>>(&self, call: impl FnOnce(String) -> F) -> Result<T, String> {
-        let token = self.token().ok_or(SIGN_IN_AGAIN)?;
+    /// Runs `call` with the token. No token, or a call that fails with `ApiError::SignInAgain` (and forgets it),
+    /// fails with `ApiError::SignInAgain`, so the window can ask to log in again.
+    pub async fn with_token<T, F: Future<Output = Result<T, ApiError>>>(&self, call: impl FnOnce(String) -> F) -> Result<T, ApiError> {
+        let token = self.token().ok_or(ApiError::SignInAgain)?;
         let result = call(token).await;
-        if matches!(&result, Err(e) if e == SIGN_IN_AGAIN) {
+        if matches!(&result, Err(ApiError::SignInAgain)) {
             self.forget();
         }
         result
@@ -103,6 +103,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::SIGN_IN_AGAIN;
     use std::sync::Arc;
 
     /// A remembered store the test can look into.
@@ -134,9 +135,9 @@ mod tests {
 
     #[tokio::test]
     async fn remember_me_keeps_the_token_in_the_store() {
-        let site = site_signing_in().await;
+        let server = site_signing_in().await;
         let store = Memory::default();
-        let session = Session::new(&site.url(), Box::new(store.clone()));
+        let session = Session::new(Site::new(server.url()), Box::new(store.clone()));
 
         assert_eq!(session.sign_in("ayrton", "pw", true).await, Ok("ayrton".into()));
         assert_eq!(store.get(), Some("tok.sig".into()));
@@ -144,10 +145,10 @@ mod tests {
 
     #[tokio::test]
     async fn without_remember_me_the_token_is_kept_only_in_memory_and_a_stored_one_is_forgotten() {
-        let site = site_signing_in().await;
+        let server = site_signing_in().await;
         let store = Memory::default();
         store.set("old.sig").unwrap();
-        let session = Session::new(&site.url(), Box::new(store.clone()));
+        let session = Session::new(Site::new(server.url()), Box::new(store.clone()));
 
         session.sign_in("ayrton", "pw", false).await.unwrap();
 
@@ -157,11 +158,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_that_ended_on_the_site_is_forgotten() {
-        let mut site = mockito::Server::new_async().await;
-        site.mock("GET", "/api/auth/get-session").with_body("null").create_async().await;
+        let mut server = mockito::Server::new_async().await;
+        server.mock("GET", "/api/auth/get-session").with_body("null").create_async().await;
         let store = Memory::default();
         store.set("tok.sig").unwrap();
-        let session = Session::new(&site.url(), Box::new(store.clone()));
+        let session = Session::new(Site::new(server.url()), Box::new(store.clone()));
 
         assert_eq!(session.user().await, Ok(None));
         assert_eq!(store.get(), None);
@@ -169,34 +170,34 @@ mod tests {
 
     #[tokio::test]
     async fn no_token_asks_to_sign_in_without_calling() {
-        let session = Session::new("http://127.0.0.1:9", Box::new(Memory::default()));
+        let session = Session::new(Site::new("http://127.0.0.1:9"), Box::new(Memory::default()));
 
-        let result: Result<(), String> = session.with_token(|_| async { panic!("called without a token") }).await;
+        let result: Result<(), ApiError> = session.with_token(|_| async { panic!("called without a token") }).await;
 
-        assert_eq!(result, Err(SIGN_IN_AGAIN.into()));
+        assert_eq!(result, Err(ApiError::SignInAgain));
     }
 
     #[tokio::test]
     async fn a_call_the_site_refuses_as_signed_out_forgets_the_token() {
         let store = Memory::default();
         store.set("tok.sig").unwrap();
-        let session = Session::new("http://127.0.0.1:9", Box::new(store.clone()));
+        let session = Session::new(Site::new("http://127.0.0.1:9"), Box::new(store.clone()));
 
-        let result: Result<(), String> = session.with_token(|_| async { Err(SIGN_IN_AGAIN.into()) }).await;
+        let result: Result<(), ApiError> = session.with_token(|_| async { Err(ApiError::SignInAgain) }).await;
 
-        assert_eq!(result, Err(SIGN_IN_AGAIN.into()));
+        assert_eq!(result, Err(ApiError::SignInAgain));
         assert_eq!(store.get(), None);
     }
 
     #[tokio::test]
-    async fn other_failures_keep_the_token() {
+    async fn other_failures_keep_the_token_even_if_their_message_matches_sign_in_again() {
         let store = Memory::default();
         store.set("tok.sig").unwrap();
-        let session = Session::new("http://127.0.0.1:9", Box::new(store.clone()));
+        let session = Session::new(Site::new("http://127.0.0.1:9"), Box::new(store.clone()));
 
-        let result: Result<(), String> = session.with_token(|_| async { Err("Upload failed.".into()) }).await;
+        let result: Result<(), ApiError> = session.with_token(|_| async { Err(ApiError::Message(SIGN_IN_AGAIN.into())) }).await;
 
-        assert_eq!(result, Err("Upload failed.".into()));
+        assert_eq!(result, Err(ApiError::Message(SIGN_IN_AGAIN.into())));
         assert_eq!(store.get(), Some("tok.sig".into()));
     }
 
@@ -205,7 +206,7 @@ mod tests {
         let store = Memory::default();
         store.set("tok.sig").unwrap();
         // Port 9 (discard) on localhost refuses connections.
-        let session = Session::new("http://127.0.0.1:9", Box::new(store.clone()));
+        let session = Session::new(Site::new("http://127.0.0.1:9"), Box::new(store.clone()));
 
         session.sign_out().await;
 
